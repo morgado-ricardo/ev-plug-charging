@@ -124,7 +124,6 @@ class WindowState:
     override: Override = Override.NONE
     # one-per-occurrence notification latches
     started_notified: bool = False
-    fyi_notified: bool = False
     not_started_notified: bool = False
     evse_no_power_notified: bool = False
     # an automation claimed the completion push (mark_completion_notified)
@@ -153,6 +152,11 @@ class EstimateState:
     calib_soc: Optional[float] = None
     calib_energy_kwh: Optional[float] = None
     efficiency_samples: tuple[float, ...] = ()
+    # last moment current flowed through our plug, window or not
+    last_charge_at: Optional[datetime] = None
+    # where the last pause of DRIVE_GAP_MIN_SECONDS or more began: a reading
+    # older than this may not include driving since
+    drive_gap_after: Optional[datetime] = None
 
 
 @dataclass(frozen=True)

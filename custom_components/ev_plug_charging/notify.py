@@ -29,8 +29,8 @@ from .const import (
     CONF_NOTIFY_TARGETS,
     DOMAIN,
     EVENT_CHARGE_NOT_STARTED,
+    EVENT_CHARGE_STARTED,
     EVENT_PLUG_COMMANDED,
-    EVENT_SOC_CONFIRM_REQUESTED,
     PERSISTENT_EVENTS,
     SOC_PROMPT_TAG,
 )
@@ -42,7 +42,6 @@ _LOGGER = logging.getLogger(__name__)
 _TITLES = {
     f"{DOMAIN}_charge_started": "EV charging started",
     f"{DOMAIN}_charge_not_started": "EV - charge NOT started",
-    f"{DOMAIN}_soc_confirm_requested": "EV charging from the estimate",
     f"{DOMAIN}_charge_complete": "EV charging complete",
     f"{DOMAIN}_charge_stalled": "EV - car stopped charging",
     f"{DOMAIN}_window_shortfall": "EV charging stopped (window closed)",
@@ -169,14 +168,17 @@ async def _async_push(
 
     title = _TITLES.get(event.name, event.name)
     message = _format_message(event)
+    # A charge starting on a stale estimate asks for the level in the same
+    # push; so does a night skipped for want of a trustworthy one.
+    stale_start = event.name == EVENT_CHARGE_STARTED and bool(event.data.get("stale"))
     prompt = (
         soc_prompt(
             event.data,
             entry_id,
             _local_hhmm(event.data.get("last_soc_at")),
-            charging=event.name == EVENT_SOC_CONFIRM_REQUESTED,
+            charging=stale_start,
         )
-        if event.name in (EVENT_CHARGE_NOT_STARTED, EVENT_SOC_CONFIRM_REQUESTED) and entry_id
+        if (event.name == EVENT_CHARGE_NOT_STARTED or stale_start) and entry_id
         else None
     )
 
@@ -237,12 +239,22 @@ def _local_hhmm(value: Any) -> Optional[str]:
     if not isinstance(value, str):
         return None
     try:
-        return dt_util.as_local(datetime.fromisoformat(value)).strftime("%H:%M")
+        local = dt_util.as_local(datetime.fromisoformat(value))
     except ValueError:
         return None
+    # A reading from another day says so: "18:05" alone would read as today.
+    if local.date() != dt_util.now().date():
+        return local.strftime("%d %b %H:%M")
+    return local.strftime("%H:%M")
 
 
 def _format_message(event: Event) -> str:
+    if event.name == EVENT_CHARGE_STARTED:
+        soc, target = event.data.get("projected_soc"), event.data.get("target_soc")
+        if event.data.get("mode") == "timed":
+            return "Charging until the window closes."
+        if isinstance(soc, (int, float)) and isinstance(target, (int, float)):
+            return f"Charging from {soc:g}% to {target:g}%."
     parts = [f"{k}={v}" for k, v in event.data.items() if v is not None]
     return ", ".join(parts) if parts else "See the integration's sensors for detail."
 

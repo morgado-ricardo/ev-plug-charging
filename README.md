@@ -229,16 +229,29 @@ button.
 
 ## Telling it the state of charge yourself
 
-**PSACC unreachable at window open.** Smart mode starts charging right
-away from the estimate it already has — the last reading plus whatever the
-plug has measured since, carried over from the last charge if need be —
-and says so once (`soc_confirm_requested`):
+**Typing it in.** `number.*_current_soc` ("Current SoC") takes what the
+car shows, at any time: on getting home at 17:00, or after plugging in at
+23:00. It counts as a reading taken at that moment, so the charge starts
+from it and the push below only announces the charge. It shows the value
+only while it is the reading in use.
 
-> Charging from the estimate, 50% (last reading at 18:00) -- the car's data
-> source is unreachable. It will stop at 80%. Still 50%? Confirm, or reply
-> with what the car shows now.
+**One push per charge, when current starts flowing.** The window opening
+says nothing — the car may not be home yet. Once the car has drawn
+current for two minutes, `charge_started` says "Charging from 62% to
+80%." If the reading the estimate started from is stale — taken before a
+pause in charging of 30 minutes or more (time enough to unplug and drive),
+or more than 12 hours old — the same push asks:
+
+> Charging started from an estimate of 50% (last reading 18 Dec 18:00),
+> which may not include driving since. It will stop at 80%. Still 50%?
+> Confirm, or reply with what the car shows now.
 >
 > **[Yes, 50%]** **[Enter SoC]**
+
+**PSACC unreachable at window open.** Smart mode switches the plug on
+right away and charges from the estimate it already has — the last reading
+plus whatever the plug has measured since, carried over from the last
+charge if need be.
 
 - **Nobody answers:** it charges on the estimate and stops at 80%.
 - **Yes:** nothing changes.
@@ -249,14 +262,15 @@ If the car was driven since its last reading, that estimate is too high and
 the charge stops short unless someone answers — the trade-off for never
 losing a whole night waiting for an answer nobody is awake to give.
 
-**The estimate already at target, carried over from before the window
-opened, with no reading since** (the source unreachable, PSACC serving a
-stale cache, the car simply asleep, or No telemetry): it doesn't charge,
-but it never skips the night silently. It
-says so once (`charge_not_started`, reason `estimate_predates_window`) —
-"Not charging: the estimate carried over from the last charge is 80%…
-If the car was driven since, reply with what it shows now" — and any
-answer, or a newer reading, starts the charge.
+**The estimate already at target, but stale** (taken before such a pause
+or more than 12 hours ago, with nothing newer: the source
+unreachable, PSACC serving a stale cache, the car simply asleep, or No
+telemetry): it doesn't charge, but it never skips the night silently. It
+says so once, a few minutes after the window opens (`charge_not_started`,
+reason `estimate_stale`) — "Not charging: the estimate is 80%… but that
+reading may not include driving since" — and any answer, or a newer
+reading, starts the charge. A level typed in since the last charge is not
+stale: at target, the night is skipped quietly.
 
 **No reading at all, ever** (or No telemetry configured on a fresh
 install): nothing starts until you answer, and the `charge_not_started`
@@ -382,9 +396,9 @@ source-agnostic equivalent) and the 400 V traction battery's state of health
 Every reportable condition fires `ev_plug_charging_<name>` on the event bus,
 whether or not any notification target is configured:
 
-`charge_started`, `charge_not_started` and `soc_confirm_requested` (both
-carrying `last_soc`, `last_soc_at`, `target_soc` and `window_id` — what the
-questions above are built from),
+`charge_started` and `charge_not_started` (both carrying `last_soc`,
+`last_soc_at`, `target_soc` and `window_id` — what the questions above are
+built from; `charge_started` adds `stale` and `projected_soc`),
 `charge_complete`,
 `charge_stalled`, `window_shortfall`, `refresh_attempted`,
 `bypass_detected`, `overheat_cutoff`, `evse_no_power`,

@@ -20,9 +20,9 @@ def soc_prompt(
 ) -> Optional[dict[str, Any]]:
     """The question behind two pushes: charge_not_started ("is it still X%?"
     when a last value exists, "what is it?" when none does), and, with
-    `charging`, soc_confirm_requested -- Smart mode already charging on the
-    last reading of an unreachable source, asking whether it holds. Pure
-    (no hass) so its payload is unit-testable.
+    `charging`, a stale charge_started -- a Smart charge running on an
+    estimate that may not know about driving since, asking whether it holds.
+    Pure (no hass) so its payload is unit-testable.
 
     Action ids carry the entry and the window (const.SOC_ACTION_*); the
     coordinator ignores an answer for any other window. "Confirm" is only
@@ -40,18 +40,18 @@ def soc_prompt(
     when = f" at {last_at_hhmm}" if last_at_hhmm else ""
     if charging and last_soc is not None:
         head = (
-            f"Charging from the estimate, {last_soc:g}%"
+            f"Charging started from an estimate of {last_soc:g}%"
             + (f" (last reading{when})" if when else "")
-            + f" -- the car's data source is unreachable. It will stop at {target_txt}."
+            + f", which may not include driving since. It will stop at {target_txt}."
         )
         ask = f"Still {last_soc:g}%? Confirm, or reply with what the car shows now."
         fix = "If that's wrong, set 'Current SoC' on the dashboard to what the car shows now."
         actions.append({"action": SOC_ACTION_CONFIRM + suffix, "title": f"Yes, {last_soc:g}%"})
-    elif last_soc is not None and data.get("reason") == "estimate_predates_window":
+    elif last_soc is not None and data.get("reason") == "estimate_stale":
         head = (
-            f"Not charging: the estimate carried over from the last charge is {last_soc:g}%"
+            f"Not charging: the estimate is {last_soc:g}%"
             + (f" (last reading{when})" if when else "")
-            + f", already at {target_txt}, and nothing newer can confirm it."
+            + f", already at {target_txt}, but that reading may not include driving since."
         )
         ask = "If the car was driven since, reply with what it shows now to charge."
         fix = "If the car was driven since, set 'Current SoC' on the dashboard to what it shows now."
@@ -125,10 +125,10 @@ def confirm_reading_at(
 ) -> datetime:
     """When a "Yes, still X%" was true.
 
-    With a charge running on the last reading (core.step starts one at
-    window open and asks), "still X%" vouches for X when the question was
-    asked -- the window opening, or the charge starting if that came later
-    -- not when the button was tapped half an hour into charging. Recording
+    With a charge running on the last reading (the charge-started push
+    asks), "still X%" vouches for X when the question was asked -- the
+    charge starting, or the window opening if that came later -- not when
+    the button was tapped half an hour into charging. Recording
     it at the tap would back-solve a start lower than X and charge past
     target. With nothing running, it is simply true now.
     """

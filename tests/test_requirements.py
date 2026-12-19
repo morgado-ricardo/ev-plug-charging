@@ -22,7 +22,7 @@ them; the ones that had no test of their own get one below.
 | Never starts outside the window | test_features.py R13 |
 | Window close stops the charge and notifies, in both modes | test_features.py R14 |
 | Only OUR plug's power starts / completes a charge | test_features.py R15 |
-| An unreachable source: start on the estimate, say so once, stop at target | test_features.py R16 |
+| An unreachable source: start on the estimate, push once when current flows (asking only if stale), stop at target | test_features.py R16, R15 |
 | A stalled car is power-cycled twice, then the night is done | test_features.py R18, test_step.py |
 | A restart never reads as a person switching the plug | test_features.py R18, test_machines.py |
 | Time never runs backwards; a slow poll can't cross an edge | test_features.py R18, test_step.py |

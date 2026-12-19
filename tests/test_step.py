@@ -287,16 +287,98 @@ def test_no_estimate_asks_after_the_grace_only():
     assert [e.name for e in d.events] == ["ev_plug_charging_charge_not_started"]
 
 
-def test_unreachable_source_starts_on_the_estimate_and_says_so_once():
+def _night(state, minutes, *, power_from=None, **kw):
+    """Step through the night minute by minute from the window opening at
+    23:00; current flows from minute `power_from` on. Returns the state and
+    every (minute, event) pushed."""
+    events = []
+    for m in range(minutes):
+        flowing = power_from is not None and m >= power_from
+        inp = base_inputs().set(
+            now=dt(23, 0) + timedelta(minutes=m), window_open_edge=m == 0, plug=PlugObserved.ON,
+            plug_power_w=1800.0 if flowing else 0.0,
+            energy_meter_kwh=10.0 + max(0, m - (power_from or 0)) * 0.03 if flowing else 10.0, **kw,
+        ).build()
+        state, d = core.step(state, inp)
+        events += [(m, e) for e in d.events]
+    return state, events
+
+
+def test_the_window_opening_says_nothing_until_current_flows():
+    """The car arrives at 00:00: the plug is on and waiting from 23:00, and
+    the only push is the charge starting, about two minutes after current
+    does."""
     state = CoreState(estimate=EstimateState(start_soc=60.0, start_at=dt(18, 0), start_source="telemetry"))
-    inp = base_inputs().set(now=dt(23, 0), window_open_edge=True, telemetry=Reading(60.0, dt(18, 0)),
-                            source_reachable=False).build()
-    state, d = core.step(state, inp)
-    assert d.plug is PlugAction.ON and d.reason == "below_target_unreachable"
-    assert [e.name for e in d.events] == ["ev_plug_charging_soc_confirm_requested"]
-    _, d = core.step(state, base_inputs().set(now=dt(23, 1), source_reachable=False,
-                                              telemetry=Reading(60.0, dt(18, 0))).build())
-    assert not d.events
+    state, events = _night(state, 90, power_from=60, telemetry=Reading(60.0, dt(18, 0)), source_reachable=False,
+                           plugged=None)  # the car is away: nothing says it is plugged in
+    assert [(m, e.name) for m, e in events] == [(62, "ev_plug_charging_charge_started")]
+    assert events[0][1].data["stale"] is False  # five hours old, nothing charged since
+
+
+def test_a_charge_starting_on_a_stale_estimate_asks_for_the_level():
+    """The reading predates the last charge: the start push says so."""
+    state = CoreState(estimate=EstimateState(start_soc=60.0, start_at=dt(18, 0), start_source="telemetry",
+                                             last_charge_at=dt(19, 0)))
+    _, events = _night(state, 10, power_from=0, telemetry=Reading(60.0, dt(18, 0)), source_reachable=False)
+    [(_, started)] = events
+    assert started.name == "ev_plug_charging_charge_started" and started.data["stale"] is True
+    assert started.data["last_soc_at"] == dt(18, 0).isoformat() and started.data["window_id"]
+
+
+def test_a_charge_starting_on_an_old_reading_asks_for_the_level():
+    state = CoreState(estimate=EstimateState(start_soc=60.0, start_at=dt(10, 0), start_source="telemetry"))
+    _, events = _night(state, 10, power_from=0, telemetry=Reading(60.0, dt(10, 0)), source_reachable=False)
+    assert events[0][1].data["stale"] is True  # thirteen hours old
+
+
+def test_a_charge_running_across_the_window_opening_is_not_a_pause():
+    """A level typed at 18:00 and a charge that runs on from then (a plug a
+    person left on) through the window opening: the car was never
+    unplugged, so the reading is still good and the push only announces."""
+    state = CoreState()
+    events = []
+    for m in range(0, 5 * 60 + 5):
+        now = dt(18, 0) + timedelta(minutes=m)
+        inp = base_inputs().set(
+            now=now, window_open_edge=now == dt(23, 0), plug=PlugObserved.ON, plug_power_w=1800.0,
+            energy_meter_kwh=10.0 + m * 0.03, telemetry=None, source_reachable=False,
+            manual=Reading(10.0, dt(18, 0)),
+        ).build()
+        state, d = core.step(state, inp)
+        events += d.events
+    started = [e for e in events if e.name.endswith("charge_started")]
+    assert len(started) == 1 and started[0].data["stale"] is False
+    assert state.estimate.drive_gap_after is None
+
+
+def test_a_short_pause_is_not_a_chance_to_drive():
+    """Current stops for five minutes before the push: too short to have
+    driven, so a reading from before it is still good."""
+    state = CoreState(estimate=EstimateState(start_soc=60.0, start_at=dt(22, 30), start_source="manual"))
+    events = []
+    for m in range(0, 15):
+        flowing = not 1 <= m < 6
+        inp = base_inputs().set(
+            now=dt(23, 0) + timedelta(minutes=m), window_open_edge=m == 0, plug=PlugObserved.ON,
+            plug_power_w=1800.0 if flowing else 0.0, energy_meter_kwh=10.0 + m * 0.03,
+            telemetry=None, source_reachable=False,
+        ).build()
+        state, d = core.step(state, inp)
+        events += d.events
+    started = [e for e in events if e.name.endswith("charge_started")]
+    assert len(started) == 1 and started[0].data["stale"] is False
+
+
+def test_a_level_typed_in_before_the_window_opens_is_tonight_s_answer():
+    """Typed at 17:00 on getting home, after last night's charge: the
+    charge starts from it and the push only announces it."""
+    state = CoreState(estimate=EstimateState(start_soc=80.0, start_at=dt(6, 0), start_source="telemetry",
+                                             last_charge_at=dt(6, 0)))
+    state, events = _night(state, 10, power_from=0, telemetry=Reading(80.0, dt(6, 0)), source_reachable=False,
+                           manual=Reading(45.0, dt(17, 0)))
+    assert state.estimate.start_soc == 45.0 and state.estimate.start_source == "manual"
+    [(_, started)] = events
+    assert started.data["stale"] is False
 
 
 # --------------------------------------------------------------------------- #
@@ -339,7 +421,7 @@ def test_a_carried_over_estimate_at_target_never_skips_the_night_silently(reacha
         assert d.reason == "at_target_unconfirmed"
     assert PlugAction.ON not in actions
     assert [e.name for e in events] == ["ev_plug_charging_charge_not_started"]
-    assert events[0].data["reason"] == "estimate_predates_window"
+    assert events[0].data["reason"] == "estimate_stale"
     assert events[0].data["last_soc"] == 80.0
     assert state.window.result is not Result.DONE  # an answer can still start it
 
@@ -365,6 +447,24 @@ def test_a_reading_from_this_window_confirms_at_target_quietly():
     state, d = core.step(state, inp)
     assert d.reason == "at_target" and not d.events
     assert state.window.result is Result.DONE
+
+
+def test_a_level_typed_in_at_target_before_the_window_skips_the_night_quietly():
+    """Typed at 17:00, after the last charge, and already at target: no
+    charge and nothing to ask."""
+    state = _after_a_completed_charge()
+    state = replace(state, estimate=replace(state.estimate, last_charge_at=dt(6, 0, day=NEXT)))
+    events = []
+    for minute in range(0, 10):
+        inp = base_inputs().set(
+            now=dt(23, 0, day=NEXT) + timedelta(minutes=minute), window_open_edge=minute == 0,
+            plug=PlugObserved.OFF, telemetry=None, source_reachable=False,
+            manual=Reading(85.0, dt(17, 0, day=NEXT)),
+        ).build()
+        state, d = core.step(state, inp)
+        events += d.events
+        assert d.plug is not PlugAction.ON
+    assert not events and state.window.result is Result.DONE
 
 
 # --------------------------------------------------------------------------- #

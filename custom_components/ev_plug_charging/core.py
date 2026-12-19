@@ -43,7 +43,6 @@ from .const import (
     EVENT_EVSE_NO_POWER,
     EVENT_OVERHEAT_CUTOFF,
     EVENT_REFRESH_ATTEMPTED,
-    EVENT_SOC_CONFIRM_REQUESTED,
     EVENT_WINDOW_SHORTFALL,
     EVSE_NO_POWER_DWELL_SECONDS,
     OVERHEAT_HYSTERESIS_C,
@@ -52,6 +51,7 @@ from .const import (
     STALL_MAX_CYCLES,
     STALL_OFF_SECONDS,
     STALL_RETRY_SECONDS,
+    SOC_STALE_MAX_AGE_SECONDS,
     WINDOW_START_GRACE_SECONDS,
 )
 from .models import (
@@ -121,6 +121,7 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
         )
     elif not charging_active:
         ws = replace(ws, charging_since=None)
+    es = est_mod.note_current(es, now, charging_active)
 
     # A person switching the plug inside the window wins for the occurrence.
     if in_window and person_edge is PlugObserved.OFF:
@@ -182,7 +183,7 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
     elif smart and estimate is not None and estimate < inp.min_soc_override and ws.override is not Override.OFF:
         reason, want = "emergency_low_soc", PlugAction.ON
     elif in_window:
-        reason, want = _in_window(inp, ws, ps, estimate, at_target, now, es.start_at)
+        reason, want = _in_window(inp, ws, ps, estimate, at_target, now, es)
         if reason == "waiting_for_soc":
             grace_over = _held(ha_started_at, now) >= WINDOW_START_GRACE_SECONDS
             if grace_over and not ws.not_started_notified:
@@ -195,8 +196,10 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
                     )
                 )
         elif reason == "at_target_unconfirmed":
-            # A live car reports soon after the window opens; give it the
-            # same grace as a missing reading before saying anything.
+            # The one push that is not about a charge starting: without it a
+            # night would be skipped in silence. A live car reports soon
+            # after the window opens; give it the same grace as a missing
+            # reading before saying anything.
             settled = _held(ws.occurrence, now) >= WINDOW_START_GRACE_SECONDS
             if settled and not ws.not_started_notified:
                 ws = replace(ws, not_started_notified=True)
@@ -204,7 +207,7 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
                     Event(
                         EVENT_CHARGE_NOT_STARTED,
                         {
-                            "reason": "estimate_predates_window",
+                            "reason": "estimate_stale",
                             "last_soc": _r(estimate),
                             "last_soc_at": es.start_at.isoformat() if es.start_at else None,
                             "target_soc": inp.target_soc,
@@ -219,21 +222,6 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
                 done("at_target")
                 reason = "at_target"
         elif want is PlugAction.ON:
-            # Nothing to ask if a person gave tonight's starting point.
-            answered = es.start_source == "manual" and es.start_at is not None and es.start_at >= ws.occurrence
-            if reason == "below_target_unreachable" and not ws.fyi_notified and not answered:
-                ws = replace(ws, fyi_notified=True)
-                events.append(
-                    Event(
-                        EVENT_SOC_CONFIRM_REQUESTED,
-                        {
-                            "last_soc": _r(estimate),
-                            "last_soc_at": es.start_at.isoformat() if es.start_at else None,
-                            "target_soc": inp.target_soc,
-                            "window_id": win_mod.occurrence_id(ws.occurrence),
-                        },
-                    )
-                )
             # The car not drawing while we want it charging.
             reason, want, ws, ps, finish = _supervise_current(
                 inp, ws, ps, reason, want, plug_on, charging_active, events, now
@@ -268,10 +256,23 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
         and not ws.started_notified
         and _held(ws.charging_since, now) >= CHARGE_STARTED_NOTIFY_DELAY_SECONDS
     ):
+        # The one push about a charge starting. If the reading it started
+        # from may not know about driving since, it asks for the level too.
+        stale = smart and est_mod.is_stale(es, now, SOC_STALE_MAX_AGE_SECONDS)
         ws = replace(ws, started_notified=True)
         events.append(
-            Event(EVENT_CHARGE_STARTED, {"projected_soc": _r(estimate), "target_soc": inp.target_soc,
-                                         "mode": inp.mode.value})
+            Event(
+                EVENT_CHARGE_STARTED,
+                {
+                    "projected_soc": _r(estimate),
+                    "target_soc": inp.target_soc,
+                    "mode": inp.mode.value,
+                    "stale": stale,
+                    "last_soc": _r(estimate),
+                    "last_soc_at": es.start_at.isoformat() if es.start_at else None,
+                    "window_id": win_mod.occurrence_id(ws.occurrence),
+                },
+            )
         )
 
     # Bypass: the car reports charging but our plug carries nothing.
@@ -360,7 +361,7 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
     )
 
 
-def _in_window(inp, ws, ps, estimate, at_target, now, es_start_at=None) -> tuple[str, Optional[PlugAction]]:
+def _in_window(inp, ws, ps, estimate, at_target, now, es) -> tuple[str, Optional[PlugAction]]:
     if ws.override is Override.OFF:
         return "manual_off", None
     if ws.override is Override.ON:
@@ -374,14 +375,14 @@ def _in_window(inp, ws, ps, estimate, at_target, now, es_start_at=None) -> tuple
     if estimate is None:
         return "waiting_for_soc", None
     if at_target:
-        # An estimate carried over from before this window opened knows
-        # nothing of the driving since. A reachable source proves nothing:
-        # PSACC keeps answering with its cached reading when the car's
-        # cloud link is dead. Only a reading from this occurrence confirms
-        # "already at target"; without one, skipping the night is said out
-        # loud, and an answer or a newer reading starts the charge.
-        carried_over = es_start_at is not None and ws.occurrence is not None and es_start_at < ws.occurrence
-        if carried_over and not ws.saw_power:
+        # A stale estimate (older than the last charge, or than
+        # SOC_STALE_MAX_AGE_SECONDS) knows nothing of the driving since. A
+        # reachable source proves nothing: PSACC keeps answering with its
+        # cached reading when the car's cloud link is dead. Skipping the
+        # night on one is said out loud, and an answer or a newer reading,
+        # typed in at any time, starts the charge.
+        stale = est_mod.is_stale(es, now, SOC_STALE_MAX_AGE_SECONDS)
+        if stale and not ws.saw_power:
             return "at_target_unconfirmed", PlugAction.OFF
         return "target_reached", PlugAction.OFF
     if not inp.source_reachable and inp.source_reports_live:

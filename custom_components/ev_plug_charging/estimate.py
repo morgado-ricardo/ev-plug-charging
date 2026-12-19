@@ -28,6 +28,7 @@ from statistics import median
 from typing import Optional
 
 from .const import (
+    DRIVE_GAP_MIN_SECONDS,
     EFFICIENCY_DERATE,
     EFFICIENCY_MAX_GAIN,
     EFFICIENCY_MAX_PLAUSIBLE,
@@ -97,6 +98,40 @@ def energy_at(es: EstimateState, at: datetime) -> float:
             span = (t1 - t0).total_seconds()
             return e0 if span <= 0 else e0 + (e1 - e0) * (at - t0).total_seconds() / span
     return es.energy_kwh
+
+
+def note_current(es: EstimateState, now: datetime, flowing: bool) -> EstimateState:
+    """Record a tick of current. When it resumes after a pause long enough
+    to have driven, the pause's start becomes the drive boundary; a charge
+    that simply keeps running, across the window opening or not, moves
+    nothing."""
+    if not flowing:
+        return es
+    if es.last_charge_at is not None and (now - es.last_charge_at).total_seconds() >= DRIVE_GAP_MIN_SECONDS:
+        es = replace(es, drive_gap_after=es.last_charge_at)
+    return replace(es, last_charge_at=now)
+
+
+def drive_boundary(es: EstimateState, now: datetime) -> Optional[datetime]:
+    """The latest moment after which the car may have been driven unseen:
+    the start of the pause in progress, if it is already long enough, else
+    the start of the last long pause."""
+    if es.last_charge_at is not None and (now - es.last_charge_at).total_seconds() >= DRIVE_GAP_MIN_SECONDS:
+        return es.last_charge_at
+    return es.drive_gap_after
+
+
+def is_stale(es: EstimateState, now: datetime, max_age_s: float) -> bool:
+    """The starting reading may not know about driving since: it was taken
+    before a pause in charging long enough to drive, or it is older than
+    max_age_s. A level typed in on getting home is neither, whenever it is
+    typed."""
+    if es.start_at is None:
+        return True
+    boundary = drive_boundary(es, now)
+    if boundary is not None and es.start_at < boundary:
+        return True
+    return (now - es.start_at).total_seconds() > max_age_s
 
 
 def take_reading(
