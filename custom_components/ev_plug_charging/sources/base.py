@@ -2,7 +2,7 @@
 
 The coordinator never knows which source it has. It asks for a
 `TelemetrySnapshot` and, occasionally, for a refresh -- nothing more. That
-is what keeps logic.py, session.py and rate_model.py free of any provider's
+is what keeps the pure core (core.py and its machines) free of any provider's
 quirks, and what makes adding a second source a self-contained job.
 
 Two errors, deliberately source-neutral: a source that cannot be reached
@@ -55,8 +55,8 @@ class TelemetrySource(ABC):
     source_type: str = ""
 
     #: False for a source that has no way to ask for a fresh reading, in
-    #: which case the coordinator never spends the one-per-session rescue
-    #: refresh and the refresh button becomes a no-op.
+    #: which case the daily wakeup never fires and the refresh button
+    #: becomes a no-op.
     supports_refresh: bool = False
 
     #: False for a source that has no 12V auxiliary-battery signal at all,
@@ -67,7 +67,7 @@ class TelemetrySource(ABC):
     #: False for a source that never reports state of charge on its own --
     #: the only reading it ever has is one a person supplies (the confirm
     #: prompt, number.*_current_soc, the set_soc service). The coordinator
-    #: passes it to reduce() (Inputs.source_reports_live) so paths that
+    #: passes it to core.step() (Inputs.source_reports_live) so paths that
     #: assume a live feed fall back to plug-side evidence, and the entities
     #: that only describe a live feed (silence, staleness, reachability,
     #: bypass) are not created. A capability, like the two above -- not
@@ -77,7 +77,7 @@ class TelemetrySource(ABC):
     #: The vehicle commands this source can execute (const.VEHICLE_COMMANDS
     #: is the full vocabulary). Empty by default -- a source with no
     #: command capability needs no code beyond this. Never touched by
-    #: logic.py/session.py/coordinator.py: the only caller is
+    #: core.py/coordinator.py: the only caller is
     #: services.py's `vehicle_command` service, which checks a command is
     #: in this set before ever calling async_vehicle_command below.
     supported_commands: frozenset[str] = frozenset()
@@ -109,9 +109,9 @@ class TelemetrySource(ABC):
     async def async_request_refresh(self) -> bool:
         """Ask the source for a fresh reading, if it can.
 
-        This is the one-per-session rescue attempt -- for a cloud-backed
-        vehicle API it typically wakes the car and costs 12V charge, which
-        is why the coordinator gates it so tightly. Returns True if a
+        Used by the opt-in daily wakeup and the refresh button -- for a
+        cloud-backed vehicle API it typically wakes the car and costs 12V
+        charge, which is why nothing calls it on its own. Returns True if a
         refresh was actually requested.
 
         The default is a no-op, so a source without this capability needs

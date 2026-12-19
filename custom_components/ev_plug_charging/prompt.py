@@ -2,7 +2,7 @@
 sends when a Smart charge can't start for want of a trustworthy reading,
 and the parsing of the answer coordinator.py receives back.
 
-Zero Home Assistant imports, like logic.py, so both halves are unit-tested
+Zero Home Assistant imports, like core.py, so both halves are unit-tested
 without HA installed. The HA plumbing around them (sending the push,
 listening for the companion app's action event, rejecting an answer for a
 window that has closed) stays in notify.py and coordinator.py.
@@ -40,12 +40,21 @@ def soc_prompt(
     when = f" at {last_at_hhmm}" if last_at_hhmm else ""
     if charging and last_soc is not None:
         head = (
-            f"Charging from the last reading, {last_soc:g}%{when} -- the car's "
-            f"data source is unreachable. It will stop at {target_txt}."
+            f"Charging from the estimate, {last_soc:g}%"
+            + (f" (last reading{when})" if when else "")
+            + f" -- the car's data source is unreachable. It will stop at {target_txt}."
         )
         ask = f"Still {last_soc:g}%? Confirm, or reply with what the car shows now."
         fix = "If that's wrong, set 'Current SoC' on the dashboard to what the car shows now."
         actions.append({"action": SOC_ACTION_CONFIRM + suffix, "title": f"Yes, {last_soc:g}%"})
+    elif last_soc is not None and data.get("reason") == "estimate_predates_window":
+        head = (
+            f"Not charging: the estimate carried over from the last charge is {last_soc:g}%"
+            + (f" (last reading{when})" if when else "")
+            + f", already at {target_txt}, and nothing newer can confirm it."
+        )
+        ask = "If the car was driven since, reply with what it shows now to charge."
+        fix = "If the car was driven since, set 'Current SoC' on the dashboard to what it shows now."
     elif last_soc is not None:
         why = {
             "source_unreachable": "The car's data source is unreachable",
@@ -116,7 +125,7 @@ def confirm_reading_at(
 ) -> datetime:
     """When a "Yes, still X%" was true.
 
-    With a charge running on the last reading (logic.reduce starts one at
+    With a charge running on the last reading (core.step starts one at
     window open and asks), "still X%" vouches for X when the question was
     asked -- the window opening, or the charge starting if that came later
     -- not when the button was tapped half an hour into charging. Recording

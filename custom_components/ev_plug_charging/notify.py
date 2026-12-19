@@ -1,4 +1,4 @@
-"""Dispatches logic.reduce()'s events: always onto the HA event bus, to
+"""Dispatches core.step()'s events: always onto the HA event bus, to
 every configured notification target, and -- for persistent conditions --
 as a self-clearing Repairs issue.
 
@@ -42,8 +42,9 @@ _LOGGER = logging.getLogger(__name__)
 _TITLES = {
     f"{DOMAIN}_charge_started": "EV charging started",
     f"{DOMAIN}_charge_not_started": "EV - charge NOT started",
-    f"{DOMAIN}_soc_confirm_requested": "EV charging from last reading",
+    f"{DOMAIN}_soc_confirm_requested": "EV charging from the estimate",
     f"{DOMAIN}_charge_complete": "EV charging complete",
+    f"{DOMAIN}_charge_stalled": "EV - car stopped charging",
     f"{DOMAIN}_window_shortfall": "EV charging stopped (window closed)",
     f"{DOMAIN}_soc_stale": "EV - SoC not updating",
     f"{DOMAIN}_refresh_attempted": "EV - requesting a fresh reading",

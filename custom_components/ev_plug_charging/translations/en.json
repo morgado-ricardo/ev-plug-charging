@@ -59,8 +59,7 @@
           "charge_current_a": "Charging current (A)",
           "poll_interval_seconds": "Poll interval (seconds)",
           "notify_targets": "Notification targets",
-          "muted_events": "Muted events",
-          "rescue_refresh_enabled": "Allow the one-per-session rescue refresh"
+          "muted_events": "Muted events"
         }
       }
     }

@@ -11,7 +11,7 @@ Adding a source is meant to be a closed job:
      below.
   3. Add a config-flow step for its fields, plus its strings.
 
-Nothing in logic.py, session.py, rate_model.py, coordinator.py or any
+Nothing in the pure core, coordinator.py or any
 entity platform needs to change -- they only ever see the normalised
 snapshot. That separation is the whole point: the projection and stop
 machinery was built for telemetry that is expensive to fetch and arrives in

@@ -5,9 +5,9 @@ Imports of homeassistant.* and of coordinator.py (which itself imports
 homeassistant.*) are deferred into the function bodies below, deliberately:
 this is a package, and Python runs __init__.py on ANY `import
 ev_plug_charging.<submodule>` -- module-level HA imports here would mean
-`import ev_plug_charging.logic` could never succeed without Home Assistant
-installed, defeating the whole point of logic.py (and models.py, session.py,
-rate_model.py, source.py, store.py) having zero HA imports so they are
+`import ev_plug_charging.core` could never succeed without Home Assistant
+installed, defeating the whole point of core.py (and models.py, window.py,
+estimate.py, plug.py, source.py, store.py) having zero HA imports so they are
 testable with plain pytest. See tests/conftest.py.
 """
 from __future__ import annotations

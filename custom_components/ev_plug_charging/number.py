@@ -123,7 +123,7 @@ class CurrentSocNumber(EvPlugChargingEntity, NumberEntity):
     """The state of charge, as a person reads it off the car.
 
     Setting it hands the value to the coordinator as a manual reading
-    (coordinator.async_set_manual_soc); logic.effective_reading decides
+    (coordinator.async_set_manual_soc); estimate.take_reading decides
     when it outranks telemetry and when one charge has spent it. Shows the
     value only while it IS the reading in force, unknown otherwise -- a
     number left showing last night's 50% would invite confirming it again.

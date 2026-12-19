@@ -35,6 +35,17 @@ jobs:
           # to its plain ThreadedResolver, which leaves nothing behind.
           pip uninstall -y aiodns pycares
       - name: Ruff
-        run: ruff check custom_components/
+        run: ruff check custom_components/ tests/
       - name: Pytest
-        run: python -m pytest -q
+        # -rs lists any skipped test. Tier 2 (real Home Assistant, which
+        # includes the R1-R18 feature scenarios) auto-skips when its
+        # dependency is missing, so a skip here means the acceptance gate
+        # did not run: fail rather than report green. `shell: bash` adds
+        # pipefail, so a failing pytest still fails through the tee.
+        shell: bash
+        run: |
+          python -m pytest -q -rs | tee pytest.log
+          if grep -qE "[0-9]+ skipped" pytest.log; then
+            echo "::error::Tests were skipped; the real-HA tier did not run in full."
+            exit 1
+          fi

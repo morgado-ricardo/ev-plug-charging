@@ -49,13 +49,16 @@ Polling until you see 80% is therefore not an option. Neither is a plain
 timer: charge for "about four hours" and you will overshoot on a warm night
 and stop at 61% on a cold one.
 
-**So this integration projects.** It takes the last real reading, anchors it
-to a known moment, and extrapolates forward from measured charging rate —
-continuously, correctly, through hours of silence — then cuts power when the
-*projected* state of charge reaches your target. When a fresh reading lands,
-it re-anchors and carries on.
+**So this integration estimates.** It takes the last real reading and adds
+the energy your smart plug has *measured* going into the car since then —
+`last reading + kWh × efficiency ÷ capacity` — continuously, through hours
+of silence, and cuts power when that estimate reaches your target. When a
+fresh reading lands, it becomes the new starting point and the estimate
+carries on from there. If the car's cloud is down all night, the plug's own
+meter still is not: the estimate carries on from the last reading it had,
+even one from yesterday's charge.
 
-That projection is the whole point of this integration. Everything else —
+That estimate is the whole point of this integration. Everything else —
 the telemetry source, the entities, the notifications — exists to feed it or
 report on it.
 
@@ -69,7 +72,7 @@ what starts, tracks, and completes a session.** That is not a preference,
 it is a hardened rule, added after a stale "still charging" status from the
 vehicle API turned an empty charge window into a false "charge complete"
 notification within five minutes of the window opening, with nothing
-actually plugged in. Every session start, every projection tick, and every
+actually plugged in. Every charge start, every estimate update, and every
 stop condition is now gated on the plug physically delivering current — the
 car's own reported status can still classify *how* a charge is happening
 (through this plug, bypassed straight into the wall, or not at all), but it
@@ -78,23 +81,23 @@ can never by itself start, extend, or end one.
 State of charge comes from a pluggable **telemetry source** on top of that.
 Today there is one: [PSA Car Controller](https://github.com/flobz/psa_car_controller)
 (PSACC), which covers Peugeot, Citroën, DS, Opel/Vauxhall and the
-PSA-platform Fiat/Jeep models. It supplies the anchor and the corrections
-the projection uses to time the stop precisely — and nothing more. Even a
-wrong or stale reading is bounded so it can only push the stop **later**,
-never earlier: see [The rate model](#the-rate-model-and-why-it-only-ever-slows-down)
-and [Efficiency self-calibration](#efficiency-self-calibration-and-measured-ac-power).
+PSA-platform Fiat/Jeep models. It supplies the starting points the
+estimate runs from, and the pairs of readings that calibrate the charge
+efficiency — and nothing more. That calibration is bounded so it can push
+the stop **later** freely, but earlier only a little: see
+[Efficiency self-calibration](#efficiency-self-calibration-and-why-it-only-slows-down-freely).
 
 Turn telemetry off entirely and the plug still isn't useless: **`Timed`
 mode needs no state of charge at all** — it charges for the window and
-stops at the end of it, same physical guarantee, no projection involved.
+stops at the end of it, same physical guarantee, no estimate involved.
 Losing the feed degrades the *precision* of the stop; it never touches the
 *safety* of it.
 
 PSACC is a good fit and it is what exists now, but it is not what makes any
 of this useful on its own. Everything above the source works on a
 *normalised snapshot*: a number, a "is it charging" flag, and a timestamp.
-Nothing in the projection, the stop, the staleness detection or the rate
-model knows or cares where those came from.
+Nothing in the estimate, the stop, the staleness display or the
+calibration knows or cares where those came from.
 
 Which means the source can be almost anything:
 
@@ -106,12 +109,12 @@ Which means the source can be almost anything:
 
 That last one is worth stating plainly, because it shows how little this
 depends on a vehicle API at all. If you tell it "the car was at 42% when I
-plugged in", the projection has everything it needs: an anchor, a timestamp,
-and the plug's own power reading. No cloud, no vehicle account, no 12 V
+plugged in", the estimate has everything it needs: a starting point, a
+timestamp, and the plug's own energy meter. No cloud, no vehicle account, no 12 V
 drain. That source is not implemented yet, but the architecture is built for
 it and it would need no change to the decision logic.
 
-For vehicle APIs generally, the projection matters *more* than it does with
+For vehicle APIs generally, the estimate matters *more* than it does with
 PSACC, not less. PSACC is unusually well-behaved: reading and refreshing are
 separate acts, so routine reads cost the vehicle nothing. Most APIs conflate
 them. The Kia/Hyundai HA integration defaults to a 10-minute poll
@@ -178,8 +181,7 @@ below for how it corrects itself from real sessions, and why it's still
 bounded.
 
 Capacity, current and the poll interval can be changed later from
-**Options**, along with notification targets, which events to mute, and
-whether the rescue refresh is allowed.
+**Options**, along with notification targets and which events to mute.
 
 ## What it creates
 
@@ -197,7 +199,7 @@ in config:
 | `switch.*_overheat_protection` | Cut the charge if the plug overheats. |
 | `number.*_expected_minutes_per_1%_soc_report` | How bursty your car's reporting is. Raise it if the stale warning fires on healthy nights. |
 | `number.*_delivering-power_threshold` | Watts above which the plug counts as "delivering". |
-| `switch.*_daily_wakeup` | Off by default. A scheduled refresh outside any session, so the first projection of the night isn't working from a days-old reading. Only created if the source can be asked to refresh. |
+| `switch.*_daily_wakeup` | Off by default. One scheduled refresh a day, so the night's estimate starts from a recent reading rather than a days-old one. Only created if the source can be asked to refresh. |
 | `time.*_daily_wakeup_time` | When that fires — default 06:00. Skipped automatically if a session is already running, the reading is already fresh, or the source is unreachable. |
 
 Read-only sensors: `*_charging_status` (**what the plug is doing and why,
@@ -205,9 +207,9 @@ in words** — e.g. *"Plug on, but no power drawn — is the car connected?"*,
 *"Plug too hot — charging cut for safety"*, *"Already charged in this
 window"*; attribute `decision_reason` carries the raw code), `*_battery_soc` (the reading in use — attribute
 `soc_origin` says `telemetry` or `manual`), `*_projected_soc`
-(**the one that gates the stop**), `*_charge_needed`,
-`*_estimated_charge_time`, `*_soc_silence`, `*_minutes_per_percent` (the
-learned rate), `*_charge_started_at`, `*_charge_source`,
+(the estimate — **the one that gates the stop**), `*_charge_needed`,
+`*_estimated_charge_time`, `*_soc_silence`, `*_minutes_per_percent` (what
+the working efficiency implies at your current), `*_charge_started_at`, `*_charge_source`,
 `*_last_charge_source`, `*_days_since_charge`, `*_session_energy`,
 `*_monthly_energy`, `*_lifetime_energy`.
 
@@ -227,36 +229,45 @@ button.
 
 ## Telling it the state of charge yourself
 
-**PSACC unreachable at window open, with a last reading.** Smart mode
-starts charging from that last reading right away — waiting for someone to
-vouch for it would lose every minute until they did, and an unanswered
-night would charge nothing — and asks (`soc_confirm_requested`):
+**PSACC unreachable at window open.** Smart mode starts charging right
+away from the estimate it already has — the last reading plus whatever the
+plug has measured since, carried over from the last charge if need be —
+and says so once (`soc_confirm_requested`):
 
-> Charging from the last reading, 50% at 18:00 — the car's data source is
-> unreachable. It will stop at 80%. Still 50%? Confirm, or reply with what
-> the car shows now.
+> Charging from the estimate, 50% (last reading at 18:00) -- the car's data
+> source is unreachable. It will stop at 80%. Still 50%? Confirm, or reply
+> with what the car shows now.
 >
 > **[Yes, 50%]** **[Enter SoC]**
 
-- **Nobody answers:** it projects from 50% and stops at 80%
-  (`target_reached_unreachable`).
-- **Yes:** 50% is confirmed as the value *when charging began*, however long
-  after that you tap it — the stop doesn't move.
-- **A typed number:** what the car's display shows *now*. The session's
-  start is worked back from it, and the stop moves accordingly.
+- **Nobody answers:** it charges on the estimate and stops at 80%.
+- **Yes:** nothing changes.
+- **A typed number:** becomes the new starting point, dated at the start
+  of the charge, and the stop moves accordingly.
 
-**No reading at all** (or No telemetry configured), or **a last reading
-older than the last completed charge** — known to be too low, so starting
-from it would overshoot: nothing starts until you answer, and the
-`charge_not_started` push asks instead:
+If the car was driven since its last reading, that estimate is too high and
+the charge stops short unless someone answers — the trade-off for never
+losing a whole night waiting for an answer nobody is awake to give.
 
-> The car's data source is unreachable. Last reading: 50% at 18:00. Still
-> 50%? Confirm to charge to 80%, or reply with the current state of charge.
+**The estimate already at target, carried over from before the window
+opened, with no reading since** (the source unreachable, PSACC serving a
+stale cache, the car simply asleep, or No telemetry): it doesn't charge,
+but it never skips the night silently. It
+says so once (`charge_not_started`, reason `estimate_predates_window`) —
+"Not charging: the estimate carried over from the last charge is 80%…
+If the car was driven since, reply with what it shows now" — and any
+answer, or a newer reading, starts the charge.
 
-Answering starts the charge on that tick. Either way the answer is a reading
-like any other: the session is anchored on it, projected forward, and
-stopped at target exactly as a telemetry-fed one would be. Three ways to
-give it, all equivalent:
+**No reading at all, ever** (or No telemetry configured on a fresh
+install): nothing starts until you answer, and the `charge_not_started`
+push asks instead:
+
+> No state-of-charge reading. Reply with the current state of charge to
+> charge to 80%.
+
+Either way the answer is a reading like any other: it becomes the
+estimate's starting point and the charge stops at target exactly as a
+telemetry-fed one would. Three ways to give it, all equivalent:
 
 - the push's buttons (companion-app `notify.<device>` targets only — a
   `notify.*` entity can't carry buttons, so its message points at the
@@ -264,24 +275,15 @@ give it, all equivalent:
 - `number.*_current_soc` on a dashboard;
 - the `ev_plug_charging.set_soc` service, for automations.
 
-It is honoured only while it is the best thing available:
-
-- **A real reading that arrives later replaces it.**
-- **One answer starts one charge.** Once that charge completes, the number
-  describes a battery that no longer exists, so the next window asks again
-  rather than charging a second time from the same start.
-- **A button tapped after the window closed is ignored**, so "yes" the next
-  morning can't start a charge from last night's value.
-
-Answering *during* a charge — one it started on the last reading, or one
-you started by hand — corrects that session's start the same way a late
-real reading would.
+It is honoured until something newer replaces it: **a real reading that
+arrives later wins**, and **a button tapped after the window closed is
+ignored**, so "yes" the next morning can't move last night's estimate.
 
 With **No telemetry**, every Smart charge starts this way. What you don't
 get without telemetry, because each needs the car itself to report: bypass
-detection, the car's own "finished" report, 12 V tracking, the rescue and
-daily wakeups, and rate learning (there is never an end reading, so the
-charge rate is always the one computed from capacity and current). `Timed`
+detection, the car's own "finished" report, 12 V tracking, the daily
+wakeup, and efficiency calibration (there are never two readings to pair,
+so the efficiency stays at its prior). `Timed`
 mode needs no state of charge at all.
 
 > **`binary_sensor.*_in_charge_window` is display-only.** Never gate an
@@ -320,51 +322,27 @@ Then: open a dashboard → pencil → ⋮ → **Raw configuration editor** → p
 Save. That replaces the whole dashboard, so use a new empty one — or paste
 just the `cards:` list into a view you already have.
 
-## The rate model, and why it only ever slows down
+## Efficiency self-calibration, and why it only slows down freely
 
-Projecting needs a rate: minutes of charging per 1% of state of charge. It
-starts from what your capacity/power/efficiency settings imply, and
-**learns** from your own completed sessions once it has at least three.
+The estimate needs one number besides capacity: how much of the energy the
+plug measures ends up in the battery. It starts from an intentionally
+pessimistic prior (0.85 — losses in the on-board charger and the cable),
+and corrects itself from your own charges.
 
-The learned rate is only ever allowed to push the stop **later**, never
-earlier — the effective rate is always `max(learned, seed)`.
+A sample is two readings from the car during the same night's charge, at
+least 10 points and 1 kWh apart: `(SoC gained × capacity) ÷ kWh the plug
+measured between them`. Pairs are matched to the plug's energy *at each
+reading's own timestamp*, so a reading that lands an hour late isn't
+credited with an hour of charge it already includes. Implausible samples
+(outside 0.5–0.95) are ignored. With at least three, the median of the
+last five, with a small conservative derate, replaces the prior.
 
-The reason is asymmetry. A rate learned too optimistically stops the charge
-short of what you asked for, which you find out about in the morning when
-the car isn't ready. A rate biased slow just overshoots by a little. One of
-those is a real failure; the other is a rounding error. The clamp makes the
-safe direction the only possible one.
-
-## Efficiency self-calibration and measured AC power
-
-The seed itself starts from an intentionally pessimistic efficiency, not a
-number you provide, and corrects itself from your own completed sessions —
-the same way the learned rate does, but for a different part of the
-formula:
-
-- **Measured AC power.** Once your plug's power sensor has enough healthy
-  readings from a session (never during the taper near your target), its
-  own 90th-percentile draw supersedes the configured amps for that half of
-  the seed. If it disagrees with the configured current by more than 25%, a
-  **Repairs** entry says so — "configured 8 A, the plug reports ~6.1 A
-  equivalent" — so you find out your setting is wrong instead of it being
-  silently patched over.
-- **Efficiency.** Each session that qualifies (the same acceptance rule the
-  rate sample uses) measures efficiency from a matched pair of state-of-
-  charge and energy readings, never from session totals — the car's SoC
-  reports arrive in bursts, sometimes hours after a charge actually ends,
-  and pairing against totals would bias the measurement whenever that
-  happens. After at least three accepted sessions, the median of the recent
-  ones (with a small conservative derate) replaces the starting value.
-
-Both calibrations only ever feed the same seed the rate model already
-treats as a floor, and that seed carries its own bound: the calibrated
-effective power can never exceed the as-configured effective power (your
-amps × the starting efficiency) by more than 20%. So however optimistic the
-telemetry gets, the stop can never land more than 1 − 1/1.20 ≈ 17% earlier
-than what you actually configured. Moving *down* — a lower calibrated
-efficiency, a slower projection — has no such limit, for the same reason the
-rate model's own clamp is one-directional: slower is always safe.
+That working efficiency can move **down** without limit — a slower
+estimate just overshoots a little. It can move **up** at most 20% over the
+prior. The reason is asymmetry: an estimate that runs fast stops the charge
+short of what you asked for, which you find out in the morning; one that
+runs slow overshoots by a point or two. One of those is a real failure;
+the other is a rounding error.
 
 Because state-of-charge reporting is sparse by design, qualifying sessions
 are not frequent — expect this to take weeks, not days, to move off the
@@ -408,18 +386,26 @@ whether or not any notification target is configured:
 carrying `last_soc`, `last_soc_at`, `target_soc` and `window_id` — what the
 questions above are built from),
 `charge_complete`,
-`window_shortfall`, `soc_stale`, `refresh_attempted`, `bypass_detected`,
-`overheat_cutoff`, `evse_no_power`, `soc_full`, `restart_reconciled_off`,
+`charge_stalled`, `window_shortfall`, `refresh_attempted`,
+`bypass_detected`, `overheat_cutoff`, `evse_no_power`,
 `aux_battery_low`, `aux_battery_critical`.
 
-`charge_complete` can fire from four different signals — target reached,
-window closed with the plug on, a sustained power drop, or the car's own
-"finished" report — whichever gets there first. A shared one-per-session
-latch means you get exactly one notification no matter how many end up true.
-The car's own report is what catches a charge this integration never
-actuated: an EVSE plugged straight into the wall, or a public charger.
+`charge_complete` fires once per window occurrence: when the estimate
+reaches target, or when the car itself reports "finished". Whatever ends
+the night — target, the car, a stall, or the window closing short — the
+occurrence is then done and stays done until the next window opens, so you
+get exactly one of `charge_complete`, `charge_stalled` or
+`window_shortfall`.
 
-`refresh_attempted` carries a `trigger` field, `"rescue"` or `"daily"`.
+**A car that stops drawing mid-charge** (an on-board charger that gave up,
+or a remote "stop charge" from the car's cloud) is power-cycled: after 5
+minutes with no current the plug goes off for 30 s and back on, which
+restarts most cars; once more 15 minutes later; then it gives up, switches
+off, and sends `charge_stalled`. A car that never drew any current at all
+is not power-cycled — that is `evse_no_power`, and usually means the cable
+isn't seated.
+
+`refresh_attempted` carries a `trigger` field, `"daily"`.
 
 Persistent conditions (overheat, bypass, EVSE-no-power, charge-not-started,
 restart-reconciled, both 12 V alerts) also raise a Home Assistant **Repair**.
@@ -463,13 +449,14 @@ push.
 - **`ev_plug_charging.set_soc`** — supply the state of charge (`soc`, 0–100)
   by hand; see
   [Telling it the state of charge yourself](#telling-it-the-state-of-charge-yourself).
-- **`ev_plug_charging.refresh_source`** — manually request a fresh reading,
-  the same act as the automatic rescue wakeup.
-- **`ev_plug_charging.reset_rate_learning`** — clear the learned-rate
-  samples. Use after a vehicle or capacity change.
-- **`ev_plug_charging.mark_completion_notified`** — claim the
-  one-per-session completion latch from outside, so an external automation
-  can own the notification without this integration also sending one.
+- **`ev_plug_charging.refresh_source`** — manually request a fresh reading
+  (wakes the car).
+- **`ev_plug_charging.reset_rate_learning`** — forget the efficiency
+  calibration samples. Use after a vehicle or capacity change.
+- **`ev_plug_charging.mark_completion_notified`** — claim tonight's
+  completion push from outside, so an external automation can own the
+  notification without this integration also sending one. The charge
+  itself carries on to target.
 - **`ev_plug_charging.vehicle_command`** — an escape hatch, not a feature:
   no entity, no dashboard card, no toggle. It exists because the integration
   already holds an authenticated, timed, error-handled connection to your
@@ -488,8 +475,8 @@ push.
 ## Diagnostics
 
 Settings → Devices & Services → EV Plug Charging → ⋮ → **Download
-diagnostics** gives you the full anchor, projection and rate-model state
-plus the last decision's reason.
+diagnostics** gives you the full estimate, window and plug state, the
+efficiency calibration, plus the last decision's reason.
 
 ## Attribution in the logbook
 
@@ -515,7 +502,7 @@ through an automation, is attributed to whatever did that, same as always.
 ## Debugging a charge that didn't start
 
 There are no automations here, so there are no traces to step through. One
-`reduce()` call per tick decides everything, and it says why.
+`step()` call per tick decides everything, and it says why.
 
 **Start with `sensor.*_charging_status`.** Its state says, in words, what
 the plug is doing and why — it combines the decision below with what is
@@ -527,13 +514,19 @@ attribute `decision_reason`:
 | `decision_reason` | Means |
 |---|---|
 | `below_target` | It **is** charging — the plug should be on |
-| `in_window_no_action` | In the window, plug left off on purpose: you switched it off during this window, a charge already completed in this window, or the battery is already at target. `*_charging_status` says which |
-| `outside_window_not_ours` | Outside the window. Check the window entities, and check the clock |
-| `below_target_unreachable` | It **is** charging, from the last reading of an unreachable source, and has [asked](#telling-it-the-state-of-charge-yourself) whether that reading still holds |
-| `soc_untrustworthy` | No reading, or one older than the last completed charge. Won't *start* until you [give it one](#telling-it-the-state-of-charge-yourself). A charge already running (e.g. you switched the plug on by hand) is still projected and stopped at target |
-| `target_reached_unreachable` | Smart mode stopped a running charge at target while the source was unreachable, on the projection from the last known reading alone |
+| `below_target_unreachable` | It **is** charging, on the estimate, with the source unreachable, and has [said so](#telling-it-the-state-of-charge-yourself) |
+| `manual_off` / `manual_on` | You switched the plug during this window; it stands down until the next one opens |
+| `charged_this_window` | This window's charge is done (target, the car finished, or it stalled); `*_charging_status` says which |
+| `target_reached` / `at_target` | Just reached target / was already at target when it checked |
+| `stall_power_cycle` | The car stopped drawing; the plug is off for 30 s to restart it |
+| `stalled` / `car_finished` | Gave up after two power cycles / the car reported it is finished |
+| `waiting_for_soc` | No reading has ever been available. Won't start until you [give it one](#telling-it-the-state-of-charge-yourself) |
+| `at_target_unconfirmed` | The estimate from the last charge says it's already at target, and no reading since the window opened confirms it. Not charging; it has [asked](#telling-it-the-state-of-charge-yourself) |
+| `outside_window` / `outside_window_not_ours` | Outside the window; the second means the plug is on and a person switched it on. Check the window entities, and the clock |
+| `window_close` / `outside_window_we_own_it` | Turning off a plug it switched on, at or after the window close |
+| `emergency_low_soc` | Below the minimum, charging now regardless of the window |
 | `disabled` | `switch.*_enabled` is off |
-| `target_reached` | Already at or over target |
+| `overheat` | The plug overheated; charging cut and the master switch turned off |
 | `timed_window` | Timed mode, ignoring state of charge |
 
 **Then turn on the per-tick log.** In `configuration.yaml`:
@@ -547,37 +540,34 @@ logger:
 One line per tick, with everything the decision was made from:
 
 ```
-tick 2026-09-19T22:45:00+01:00 | below_target -> plug on | soc=69.0 proj=69.0
-target=80.0 | window 22:40:00-08:00:00 in=True | enabled=True mode=smart
-plug_on=False power=1800.0W | silence=0min stale=False source=plug_idle |
-manual_off_until=None
+tick 2026-09-19T22:45:00+01:00 | below_target -> on | estimate=69.0
+(from telemetry 62.0 @ 2026-09-19 18:40:00+01:00) target=80.0 |
+in_window=True | plug=on power=1800.0W | reachable=True
 ```
 
-Read it left to right: the reason, what it did about it, the numbers behind
-the target comparison, whether the window was open *at that wall-clock
-time*, and the two things most likely to be suppressing a start —
-`manual_off_until`, and `enabled`.
+Read it left to right: the reason, what it did about it, the estimate and
+where it started from, whether the window was open *at that wall-clock
+time*, and what the plug is doing. Plug actuations and events are also
+logged at INFO, so a charge starting or stopping shows up without opting
+into debug.
 
-Plug actuations are also logged at INFO, so a charge starting or stopping
-shows up without opting into debug.
-
-**`manual_off_until`** is worth knowing about. If you switch off a plug this
-integration turned on, it takes that as an override and stands down for the
-rest of that window rather than switching it straight back on. It only does
-this for an off *inside* the window, and never for an off it commanded
-itself. If you see a future timestamp there and you didn't expect it, that
-is why nothing is happening.
+**A person's switch wins for the rest of the window.** If you switch off a
+plug this integration turned on, it takes that as an override and stands
+down until the next window opens (`manual_off`) rather than switching it
+straight back on. It never mistakes its own command, or a plug that is
+briefly `unavailable` after a restart, for you.
 
 **Download diagnostics** (above) if the log doesn't answer it — that has the
-anchor, the rate model and the full persisted state.
+estimate, the calibration and the full persisted state.
 
 ## Scope and limitations
 
 - **One car, one plug per config entry.** Add a second entry for a second
   pairing.
-- **Keep your target at or below ~80%.** The rate model is linear and is not
-  valid in the constant-voltage taper above roughly that point. The
-  integration refuses to learn from any session that ran above it.
+- **Keep your target at or below ~80%.** Above roughly that point the car
+  tapers the current and may put less of the plug's energy into the
+  battery, so an estimate calibrated below it can run slightly ahead there
+  and stop a point or two short.
 - **No cost or tariff tracking.** Session, monthly and lifetime energy (kWh)
   are tracked; pair those with Home Assistant's own Energy dashboard and
   your supplier's pricing. Currencies and tariffs have nothing to do with
@@ -597,14 +587,16 @@ pytest -q
 ruff check custom_components/
 ```
 
-The decision core (`logic.py`, `session.py`, `rate_model.py`, `source.py`,
-`store.py`) has **zero Home Assistant imports** and is fully testable with
+The decision core (`core.py` and its three machines `window.py`,
+`estimate.py`, `plug.py`, plus `source.py` and `store.py`) has
+**zero Home Assistant imports** and is fully testable with
 plain `pytest`, with Home Assistant not installed. That's a tested property,
 not a convention.
 
-`tests/test_scenarios.py` holds the regression scenarios (R1–R17), each
-one a real failure that happened once. It is the acceptance gate for any
-change to the decision logic.
+`tests/test_features.py` holds the regression scenarios (R1–R18), each
+one a real failure that happened once, run as whole nights through a real
+Home Assistant with a simulated car, plug and PSACC. It is the acceptance
+gate for any change to the decision logic.
 
 `tests/test_integration_setup.py` exercises the Home Assistant-facing layer
 (config flow, coordinator, entity platforms) using

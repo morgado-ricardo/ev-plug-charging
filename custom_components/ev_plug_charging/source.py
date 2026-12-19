@@ -51,8 +51,8 @@ class TelemetrySnapshot:
     # The car's own terminal "charging finished" report -- normalised by
     # the source the same way car_charging is, against a SEPARATE
     # configured state string (a provider's "done" value is not
-    # necessarily its "in progress" value's opposite). See logic.reduce()'s
-    # car-confirmed completion edge, and the module docstring above for why
+    # necessarily its "in progress" value's opposite). core.step() uses it to
+    # tell a car that finished from a stalled one; see the module docstring for why
     # this must not be reimplemented per source.
     car_charge_finished: bool = False
     # The 12V auxiliary battery's own state of charge, as a PERCENTAGE --
@@ -109,7 +109,7 @@ def restored_snapshot(
 def unreachable_snapshot(now: datetime, prev: Optional[TelemetrySnapshot]) -> TelemetrySnapshot:
     """A failed fetch. SoC and its freshness clock are carried forward
     unchanged -- a network hiccup must not itself manufacture staleness.
-    Only source_reachable=False does, via logic.is_trustworthy_soc."""
+    Only source_reachable=False does, via the estimate (estimate.take_reading)."""
     return TelemetrySnapshot(
         soc=prev.soc if prev else None,
         soc_changed_at=prev.soc_changed_at if prev else None,

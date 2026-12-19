@@ -1,18 +1,14 @@
 """Five services:
 
-- mark_completion_notified: lets an external automation claim the
-  one-push-per-session latch, the same way the car-confirmed "Finished"
-  status does, so it can own the notification without this integration
-  also sending one.
-- refresh_source: manual equivalent of the one rescue wakeup, for a human
-  who wants a fresh reading now rather than waiting for the automatic
-  2x-gap trigger.
-- reset_rate_learning: clears the rate-model sample buffer. Use after a
-  capacity or vehicle change, since stale samples plus a new seed give a
-  discontinuous cap.
+- mark_completion_notified: lets an external automation mark tonight's
+  window occurrence done, so it can own the notification without this
+  integration also sending one.
+- refresh_source: ask the source to wake the car for a fresh reading.
+- reset_rate_learning: forgets the calibrated charge efficiency. Use after
+  a capacity or vehicle change.
 - set_soc: supply the state of charge by hand -- the same thing the
   confirm prompt's answer and number.*_current_soc do, for automations.
-  See logic.effective_reading for when it outranks telemetry.
+  It becomes the estimate's starting point unless telemetry is newer.
 - vehicle_command: the abstract vehicle-command API (sources/base.py's
   TelemetrySource.supported_commands / async_vehicle_command). One
   service, not nine, because the vocabulary (const.VEHICLE_COMMANDS) is
@@ -26,7 +22,6 @@
 """
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any, Optional
 
 import voluptuous as vol
@@ -34,7 +29,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, Supp
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
-from . import rate_model
+from . import core
 from .const import (
     DOMAIN,
     SERVICE_MARK_COMPLETION_NOTIFIED,
@@ -64,12 +59,9 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
     async def _mark_completion_notified(call: ServiceCall) -> None:
         coordinator = _get_coordinator(hass, call)
-        coordinator._session_state = replace(  # noqa: SLF001 -- the one
-            # legitimate external mutation point: an automation claiming
-            # the completion latch so it, not this integration, sends the
-            # notification.
-            coordinator._session_state, complete_notified=True
-        )
+        # An automation claiming tonight's completion push, so it -- not
+        # this integration -- sends the notification. The charge carries on.
+        await coordinator.async_update_state(core.claim_completion)
 
     async def _refresh_source(call: ServiceCall) -> None:
         coordinator = _get_coordinator(hass, call)
@@ -79,7 +71,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
     async def _reset_rate_learning(call: ServiceCall) -> None:
         coordinator = _get_coordinator(hass, call)
-        coordinator._session_state = rate_model.reset_samples(coordinator._session_state)  # noqa: SLF001
+        await coordinator.async_update_state(core.reset_learning)
 
     async def _set_soc(call: ServiceCall) -> None:
         coordinator = _get_coordinator(hass, call)

@@ -10,9 +10,9 @@ window-close backstop are exactly the ones a telemetry source gets -- they
 never needed more than a start value and a clock.
 
 What does NOT carry over, because each needs the car itself to report:
-bypass detection, car-confirmed completion, 12V tracking, the rescue and
-daily wakeups, and rate/efficiency learning (no end reading, so the seed
-rate is the only rate). Timed mode needs no state of charge at all.
+bypass detection, car-confirmed completion, 12V tracking, the daily
+wakeup, and efficiency calibration (no pair of readings, so the prior is
+the only efficiency). Timed mode needs no state of charge at all.
 
 Costs the vehicle nothing: there is nothing to poll.
 """

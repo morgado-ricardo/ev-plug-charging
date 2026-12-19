@@ -11,7 +11,7 @@ whether that protection was actually working. The data costs nothing to
 get: it rides on the same cached payload every routine poll already
 fetches (see sources/psacc.py's parse_vehicle_info).
 
-Zero Home Assistant imports, same discipline as logic.py/session.py --
+Zero Home Assistant imports, same discipline as core.py --
 unit-tested with plain pytest.
 """
 from __future__ import annotations
@@ -31,7 +31,7 @@ from .const import (
     EVENT_AUX_BATTERY_CRITICAL,
     EVENT_AUX_BATTERY_LOW,
 )
-from .models import Event, SessionState
+from .models import Event, CoreState
 
 __all__ = [
     "AuxBatteryReading",
@@ -99,8 +99,8 @@ def health_band(avg_7d: Optional[float]) -> str:
 @dataclass(frozen=True)
 class AuxBatteryReading:
     """Display values for one tick. Not itself persisted -- derived fresh
-    from SessionState.aux_battery_samples every time, the same relationship
-    logic.projected_soc() has to the anchor it's derived from."""
+    from CoreState.aux_battery_samples every time, the same relationship
+    the estimate has to the starting point it's derived from."""
 
     current: Optional[float]
     resting: Optional[float]
@@ -111,8 +111,8 @@ class AuxBatteryReading:
 
 
 def _dwell(condition: bool, since: Optional[datetime], now: datetime) -> tuple[Optional[datetime], float]:
-    """Same shape as logic.py's own _dwell -- kept local rather than
-    imported so this module has no dependency on logic.py at all."""
+    """Same shape as core.py's dwell timers -- kept local rather than
+    imported so this module has no dependency on core.py at all."""
     if not condition:
         return None, 0.0
     if since is None:
@@ -121,13 +121,13 @@ def _dwell(condition: bool, since: Optional[datetime], now: datetime) -> tuple[O
 
 
 def advance_aux_battery(
-    state: SessionState,
+    state: CoreState,
     now: datetime,
     aux_battery_soc: Optional[float],
     at_rest: bool,
-) -> tuple[SessionState, AuxBatteryReading, tuple[Event, ...]]:
-    """One call per coordinator tick, after logic.reduce() -- the same
-    "second pure step over the state reduce() just returned" shape
+) -> tuple[CoreState, AuxBatteryReading, tuple[Event, ...]]:
+    """One call per coordinator tick, after core.step() -- the same
+    "second pure step over the state step() just returned" shape
     coordinator._track_energy already uses. `at_rest` is the caller's
     `not decision.charging_active`: the DC-DC converter tops the 12V
     battery up whenever the car is awake, so a reading taken then looks

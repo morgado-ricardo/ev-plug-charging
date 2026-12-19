@@ -1,9 +1,10 @@
 mark_completion_notified:
   name: Mark completion notified
   description: >-
-    Claims the one-push-per-session completion latch, the way a car-confirmed
-    "Finished" status does. For an external automation that detects
-    completion by its own means and wants to own the notification.
+    Claims tonight's completion push, so an external automation that
+    detects completion by its own means can own the notification. This
+    integration then sends no charge_complete for this window; the charge
+    itself carries on to target as usual.
   fields:
     config_entry_id:
       name: Config entry
@@ -16,7 +17,7 @@ refresh_source:
   name: Refresh source
   description: >-
     Manually requests a fresh reading from the configured telemetry source
-    -- the equivalent of the automatic rescue wakeup, but on demand.
+    -- for PSACC this wakes the car, at a 12V cost.
   fields:
     config_entry_id:
       name: Config entry
@@ -52,9 +53,9 @@ set_soc:
 reset_rate_learning:
   name: Reset rate learning
   description: >-
-    Clears the learned charge-rate sample buffer. Use after a capacity or
-    vehicle change -- stale samples plus a new seed give a discontinuous
-    session cap.
+    Forgets the calibrated charge efficiency, going back to the prior. Use
+    after a capacity or vehicle change -- samples from the old car would
+    skew the estimate.
   fields:
     config_entry_id:
       name: Config entry

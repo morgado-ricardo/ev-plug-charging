@@ -1,178 +1,208 @@
-"""Versioned codec for `SessionState`, the whole of what must persist across
-a Home Assistant restart.
+"""Versioned codec for `CoreState`, the whole of what persists across a Home
+Assistant restart. The coordinator wraps to_dict/from_dict with
+homeassistant.helpers.storage.Store; this module has zero HA imports and is
+unit-tested as plain JSON round-tripping.
 
-This exists as one place, not `RestoreEntity` scattered across nine platform
-files, so the state that R5/R6/R8/R11 depend on is durable and migratable
-as a single unit. The coordinator wraps `to_dict`/`from_dict` with
-`homeassistant.helpers.storage.Store`; this module itself has zero HA
-imports and is unit-tested as plain JSON round-tripping.
+Schema 2 is the three-machine state. A schema-1 dict (the old SessionState)
+is migrated: the last reading becomes the estimate's starting point, and the
+12V history and calibration samples carry over. Everything else in it was
+per-session bookkeeping that the new machines rebuild on their own.
 """
 from __future__ import annotations
 
+from dataclasses import fields
 from datetime import datetime
+from enum import Enum
 from typing import Any, Optional
 
-from .const import STORE_VERSION
-from .models import ChargeMode, ChargeSource, Owner, SessionAnchor, SessionState
+from .models import (
+    ChargeSource,
+    Reading,
+    CoreState,
+    EstimateState,
+    Override,
+    PlugAction,
+    PlugObserved,
+    PlugState,
+    Result,
+    WindowState,
+)
+
+SCHEMA = 2
 
 
-def _dt(value: Optional[datetime]) -> Optional[str]:
-    return value.isoformat() if value is not None else None
+def _enc(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, tuple):
+        return [_enc(v) for v in value]
+    return value
 
 
-def _parse_dt(value: Any) -> Optional[datetime]:
+def _dt(value: Any) -> Optional[datetime]:
     if not value:
         return None
-    return datetime.fromisoformat(value)
+    try:
+        return datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
 
 
-def to_dict(state: SessionState) -> dict[str, Any]:
-    """SessionState -> a plain JSON-serialisable dict."""
+def _enum(cls, value: Any, default):
+    try:
+        return cls(value) if value is not None else default
+    except ValueError:
+        return default
+
+
+def _flat(obj) -> dict[str, Any]:
+    return {f.name: _enc(getattr(obj, f.name)) for f in fields(obj)}
+
+
+def to_dict(state: CoreState) -> dict[str, Any]:
     return {
-        "version": STORE_VERSION,
-        "complete_notified": state.complete_notified,
-        "anchor": {
-            "soc": state.anchor.soc,
-            "captured_at": _dt(state.anchor.captured_at),
-            "provisional": state.anchor.provisional,
-            "corrected": state.anchor.corrected,
-        },
-        "charge_started_at": _dt(state.charge_started_at),
-        "session_energy_kwh": state.session_energy_kwh,
-        "session_saw_power": state.session_saw_power,
-        "plug_turned_on_by": state.plug_turned_on_by.value,
-        "manual_off_until": _dt(state.manual_off_until),
-        "own_off_commanded_at": _dt(state.own_off_commanded_at),
-        "not_started_pushed_for": state.not_started_pushed_for,
-        "rescue_wakeup_used": state.rescue_wakeup_used,
-        "overheat_latched": state.overheat_latched,
-        "charge_started_notified": state.charge_started_notified,
-        "timed_start_notified": state.timed_start_notified,
-        "soc_stale_notified": state.soc_stale_notified,
-        "soc_full_notified": state.soc_full_notified,
-        "bypass_notified": state.bypass_notified,
-        "evse_no_power_notified": state.evse_no_power_notified,
-        "car_charging_since": _dt(state.car_charging_since),
-        "power_delivering_since": _dt(state.power_delivering_since),
-        "power_absent_since": _dt(state.power_absent_since),
-        "bypass_since": _dt(state.bypass_since),
-        "plug_on_since": _dt(state.plug_on_since),
-        "plug_on_no_power_since": _dt(state.plug_on_no_power_since),
-        "ha_started_at": _dt(state.ha_started_at),
-        "rate_samples": list(state.rate_samples),
-        "last_daily_wakeup_at": _dt(state.last_daily_wakeup_at),
-        "charge_completed_at": _dt(state.charge_completed_at),
-        "aux_battery_samples": [list(pair) for pair in state.aux_battery_samples],
-        "aux_battery_low_since": _dt(state.aux_battery_low_since),
+        "schema": SCHEMA,
+        "window": _flat(state.window),
+        "estimate": _flat(state.estimate),
+        "plug": _flat(state.plug),
+        "last_tick_at": _enc(state.last_tick_at),
+        "ha_started_at": _enc(state.ha_started_at),
+        "last_daily_wakeup_at": _enc(state.last_daily_wakeup_at),
+        "charge_completed_at": _enc(state.charge_completed_at),
+        "last_charge_source": state.last_charge_source.value,
+        "last_telemetry": (
+            [state.last_telemetry.soc, state.last_telemetry.at.isoformat()]
+            if state.last_telemetry
+            else None
+        ),
+        "aux_battery_samples": [list(s) for s in state.aux_battery_samples],
+        "aux_battery_low_since": _enc(state.aux_battery_low_since),
         "aux_battery_low_notified": state.aux_battery_low_notified,
         "aux_battery_critical_notified": state.aux_battery_critical_notified,
-        "prev_plug_switch_on": state.prev_plug_switch_on,
-        "prev_charging_active": state.prev_charging_active,
-        "prev_car_charging": state.prev_car_charging,
-        "prev_soc": state.prev_soc,
-        "prev_soc_changed_at": _dt(state.prev_soc_changed_at),
-        "prev_mode": state.prev_mode.value if state.prev_mode is not None else None,
-        "last_charge_source": state.last_charge_source.value,
-        "session_ran_above_target": state.session_ran_above_target,
-        "session_stayed_on_plug": state.session_stayed_on_plug,
-        "efficiency_samples": list(state.efficiency_samples),
-        "calib_soc_first": state.calib_soc_first,
-        "calib_energy_first": state.calib_energy_first,
-        "calib_soc_last": state.calib_soc_last,
-        "calib_energy_last": state.calib_energy_last,
-        "measured_ac_power_kw": state.measured_ac_power_kw,
-        "manual_soc": state.manual_soc,
-        "manual_soc_at": _dt(state.manual_soc_at),
-        "prev_manual_soc_at": _dt(state.prev_manual_soc_at),
     }
 
 
-def from_dict(data: dict[str, Any] | None) -> SessionState:
-    """A plain dict (as produced by to_dict, or missing/corrupt) ->
-    SessionState. Unknown or missing fields fall back to SessionState's own
-    defaults, which are all chosen to be the fail-closed / safe-restart
-    value -- losing a debounce timestamp only restarts that clock."""
-    if not data:
-        return SessionState()
-
-    anchor_data = data.get("anchor") or {}
-    anchor = SessionAnchor(
-        soc=anchor_data.get("soc"),
-        captured_at=_parse_dt(anchor_data.get("captured_at")),
-        provisional=bool(anchor_data.get("provisional", False)),
-        corrected=bool(anchor_data.get("corrected", False)),
+def _window(d: dict[str, Any]) -> WindowState:
+    w = WindowState()
+    return WindowState(
+        occurrence=_dt(d.get("occurrence")),
+        closed=bool(d.get("closed", w.closed)),
+        result=_enum(Result, d.get("result"), w.result),
+        done_reason=d.get("done_reason"),
+        done_at=_dt(d.get("done_at")),
+        override=_enum(Override, d.get("override"), w.override),
+        started_notified=bool(d.get("started_notified", False)),
+        fyi_notified=bool(d.get("fyi_notified", False)),
+        not_started_notified=bool(d.get("not_started_notified", False)),
+        evse_no_power_notified=bool(d.get("evse_no_power_notified", False)),
+        complete_claimed=bool(d.get("complete_claimed", False)),
+        saw_power=bool(d.get("saw_power", False)),
+        charge_started_at=_dt(d.get("charge_started_at")),
+        charging_since=_dt(d.get("charging_since")),
+        energy_at_open=float(d.get("energy_at_open", 0.0)),
     )
 
-    plug_owner_raw = data.get("plug_turned_on_by", Owner.UNKNOWN.value)
-    try:
-        plug_owner = Owner(plug_owner_raw)
-    except ValueError:
-        plug_owner = Owner.UNKNOWN
 
-    prev_mode_raw = data.get("prev_mode")
-    prev_mode = None
-    if prev_mode_raw is not None:
-        try:
-            prev_mode = ChargeMode(prev_mode_raw)
-        except ValueError:
-            prev_mode = None
+def _estimate(d: dict[str, Any]) -> EstimateState:
+    trail = []
+    for item in d.get("trail") or []:
+        at = _dt(item[0]) if isinstance(item, (list, tuple)) and len(item) == 2 else None
+        if at is not None:
+            trail.append((at, float(item[1])))
+    return EstimateState(
+        start_soc=d.get("start_soc"),
+        start_at=_dt(d.get("start_at")),
+        start_source=d.get("start_source"),
+        start_energy_kwh=float(d.get("start_energy_kwh", 0.0)),
+        energy_kwh=float(d.get("energy_kwh", 0.0)),
+        last_meter_kwh=d.get("last_meter_kwh"),
+        trail=tuple(trail),
+        calib_soc=d.get("calib_soc"),
+        calib_energy_kwh=d.get("calib_energy_kwh"),
+        efficiency_samples=tuple(float(x) for x in d.get("efficiency_samples", [])),
+    )
 
-    last_charge_source_raw = data.get("last_charge_source", ChargeSource.NONE.value)
-    try:
-        last_charge_source = ChargeSource(last_charge_source_raw)
-    except ValueError:
-        last_charge_source = ChargeSource.NONE
 
-    return SessionState(
-        complete_notified=bool(data.get("complete_notified", False)),
-        anchor=anchor,
-        charge_started_at=_parse_dt(data.get("charge_started_at")),
-        session_energy_kwh=float(data.get("session_energy_kwh", 0.0)),
-        session_saw_power=bool(data.get("session_saw_power", False)),
-        plug_turned_on_by=plug_owner,
-        manual_off_until=_parse_dt(data.get("manual_off_until")),
-        own_off_commanded_at=_parse_dt(data.get("own_off_commanded_at")),
-        not_started_pushed_for=data.get("not_started_pushed_for"),
-        rescue_wakeup_used=bool(data.get("rescue_wakeup_used", False)),
-        overheat_latched=bool(data.get("overheat_latched", False)),
-        charge_started_notified=bool(data.get("charge_started_notified", False)),
-        timed_start_notified=bool(data.get("timed_start_notified", False)),
-        soc_stale_notified=bool(data.get("soc_stale_notified", False)),
-        soc_full_notified=bool(data.get("soc_full_notified", False)),
-        bypass_notified=bool(data.get("bypass_notified", False)),
-        evse_no_power_notified=bool(data.get("evse_no_power_notified", False)),
-        car_charging_since=_parse_dt(data.get("car_charging_since")),
-        power_delivering_since=_parse_dt(data.get("power_delivering_since")),
-        power_absent_since=_parse_dt(data.get("power_absent_since")),
-        bypass_since=_parse_dt(data.get("bypass_since")),
-        plug_on_since=_parse_dt(data.get("plug_on_since")),
-        plug_on_no_power_since=_parse_dt(data.get("plug_on_no_power_since")),
-        ha_started_at=_parse_dt(data.get("ha_started_at")),
-        rate_samples=tuple(data.get("rate_samples", [])),
-        last_daily_wakeup_at=_parse_dt(data.get("last_daily_wakeup_at")),
-        charge_completed_at=_parse_dt(data.get("charge_completed_at")),
+def _plug(d: dict[str, Any]) -> PlugState:
+    return PlugState(
+        # Always start unobserved: whatever the switch said before the restart
+        # is not an edge against whatever it says after.
+        observed=PlugObserved.UNKNOWN,
+        last_command=_enum(PlugAction, d.get("last_command"), None),
+        last_command_at=_dt(d.get("last_command_at")),
+        owned=bool(d.get("owned", False)),
+        no_power_since=_dt(d.get("no_power_since")),
+        stall_stage=int(d.get("stall_stage", 0)),
+        cycle_off_until=_dt(d.get("cycle_off_until")),
+        overheat_latched=bool(d.get("overheat_latched", False)),
+        bypass_since=_dt(d.get("bypass_since")),
+        bypass_notified=bool(d.get("bypass_notified", False)),
+    )
+
+
+def _reading(value: Any) -> Optional[Reading]:
+    if not isinstance(value, (list, tuple)) or len(value) != 2 or value[0] is None:
+        return None
+    at = _dt(value[1])
+    return Reading(float(value[0]), at) if at is not None else None
+
+
+def _aux(data: dict[str, Any]) -> dict[str, Any]:
+    return dict(
         aux_battery_samples=tuple(
             (str(day), float(value)) for day, value in data.get("aux_battery_samples", [])
         ),
-        aux_battery_low_since=_parse_dt(data.get("aux_battery_low_since")),
+        aux_battery_low_since=_dt(data.get("aux_battery_low_since")),
         aux_battery_low_notified=bool(data.get("aux_battery_low_notified", False)),
         aux_battery_critical_notified=bool(data.get("aux_battery_critical_notified", False)),
-        prev_plug_switch_on=bool(data.get("prev_plug_switch_on", False)),
-        prev_charging_active=bool(data.get("prev_charging_active", False)),
-        prev_car_charging=bool(data.get("prev_car_charging", False)),
-        prev_soc=data.get("prev_soc"),
-        prev_soc_changed_at=_parse_dt(data.get("prev_soc_changed_at")),
-        prev_mode=prev_mode,
-        last_charge_source=last_charge_source,
-        session_ran_above_target=bool(data.get("session_ran_above_target", False)),
-        session_stayed_on_plug=bool(data.get("session_stayed_on_plug", True)),
-        efficiency_samples=tuple(data.get("efficiency_samples", [])),
-        calib_soc_first=data.get("calib_soc_first"),
-        calib_energy_first=data.get("calib_energy_first"),
-        calib_soc_last=data.get("calib_soc_last"),
-        calib_energy_last=data.get("calib_energy_last"),
-        measured_ac_power_kw=data.get("measured_ac_power_kw"),
-        manual_soc=data.get("manual_soc"),
-        manual_soc_at=_parse_dt(data.get("manual_soc_at")),
-        prev_manual_soc_at=_parse_dt(data.get("prev_manual_soc_at")),
+    )
+
+
+def _from_schema_1(data: dict[str, Any]) -> CoreState:
+    """The old SessionState. Its efficiency buffer could hold the same
+    session many times over (a bug in the old recorder), so it is
+    de-duplicated: repeated identical values count once."""
+    samples = tuple(dict.fromkeys(float(x) for x in data.get("efficiency_samples", [])))
+    soc = data.get("manual_soc") if data.get("manual_soc_at") else None
+    soc_at = _dt(data.get("manual_soc_at"))
+    tele_at = _dt(data.get("prev_soc_changed_at"))
+    source = "manual"
+    if data.get("prev_soc") is not None and tele_at is not None and (soc_at is None or tele_at >= soc_at):
+        soc, soc_at, source = data["prev_soc"], tele_at, "telemetry"
+    estimate = EstimateState(efficiency_samples=samples)
+    if soc is not None and soc_at is not None:
+        estimate = EstimateState(
+            start_soc=float(soc), start_at=soc_at, start_source=source, efficiency_samples=samples
+        )
+    return CoreState(
+        estimate=estimate,
+        plug=PlugState(overheat_latched=bool(data.get("overheat_latched", False))),
+        last_daily_wakeup_at=_dt(data.get("last_daily_wakeup_at")),
+        charge_completed_at=_dt(data.get("charge_completed_at")),
+        last_charge_source=_enum(ChargeSource, data.get("last_charge_source"), ChargeSource.NONE),
+        last_telemetry=_reading([data.get("prev_soc"), data.get("prev_soc_changed_at")]),
+        **_aux(data),
+    )
+
+
+def from_dict(data: dict[str, Any] | None) -> CoreState:
+    """A plain dict (as produced by to_dict, an older schema, or missing or
+    corrupt) -> CoreState. Missing fields fall back to the defaults."""
+    if not data:
+        return CoreState()
+    if data.get("schema") != SCHEMA:
+        return _from_schema_1(data)
+    return CoreState(
+        window=_window(data.get("window") or {}),
+        estimate=_estimate(data.get("estimate") or {}),
+        plug=_plug(data.get("plug") or {}),
+        last_tick_at=_dt(data.get("last_tick_at")),
+        ha_started_at=_dt(data.get("ha_started_at")),
+        last_daily_wakeup_at=_dt(data.get("last_daily_wakeup_at")),
+        charge_completed_at=_dt(data.get("charge_completed_at")),
+        last_charge_source=_enum(ChargeSource, data.get("last_charge_source"), ChargeSource.NONE),
+        last_telemetry=_reading(data.get("last_telemetry")),
+        **_aux(data),
     )

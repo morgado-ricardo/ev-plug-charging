@@ -37,7 +37,6 @@ from .const import (
     CONF_PLUG_TEMP_SENSOR,
     CONF_POLL_INTERVAL,
     CONF_PSACC_URL,
-    CONF_RESCUE_REFRESH_ENABLED,
     CONF_TEMP_LIMIT,
     CONF_VIN,
     CONFIG_VERSION,
@@ -361,19 +360,14 @@ class EvPlugChargingOptionsFlow(config_entries.OptionsFlow):
                             "charge_started",
                             "charge_not_started",
                             "soc_confirm_requested",
-                            "soc_stale",
                             "bypass_detected",
                             "evse_no_power",
-                            "soc_full",
+                            "charge_stalled",
                         ],
                         multiple=True,
                         mode=selector.SelectSelectorMode.DROPDOWN,
                     )
                 ),
-                vol.Required(
-                    CONF_RESCUE_REFRESH_ENABLED,
-                    default=defaults.get(CONF_RESCUE_REFRESH_ENABLED, True),
-                ): bool,
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)
