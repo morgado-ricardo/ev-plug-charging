@@ -138,6 +138,8 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
         if ws.result is Result.DONE:
             return
         ws = win_mod.mark_done(ws, reason, now)
+        if event == EVENT_CHARGE_COMPLETE and ws.complete_claimed:
+            event = None  # an automation owns this push (mark_completion_notified)
         if event is not None:
             events.append(
                 Event(
@@ -180,7 +182,7 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
     elif smart and estimate is not None and estimate < inp.min_soc_override and ws.override is not Override.OFF:
         reason, want = "emergency_low_soc", PlugAction.ON
     elif in_window:
-        reason, want = _in_window(inp, ws, ps, estimate, at_target, now)
+        reason, want = _in_window(inp, ws, ps, estimate, at_target, now, es.start_at)
         if reason == "waiting_for_soc":
             grace_over = _held(ha_started_at, now) >= WINDOW_START_GRACE_SECONDS
             if grace_over and not ws.not_started_notified:
@@ -192,6 +194,21 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
                          "window_id": win_mod.occurrence_id(ws.occurrence)},
                     )
                 )
+        elif reason == "at_target_unconfirmed":
+            if not ws.not_started_notified:
+                ws = replace(ws, not_started_notified=True)
+                events.append(
+                    Event(
+                        EVENT_CHARGE_NOT_STARTED,
+                        {
+                            "reason": "estimate_predates_window",
+                            "last_soc": _r(estimate),
+                            "last_soc_at": es.start_at.isoformat() if es.start_at else None,
+                            "target_soc": inp.target_soc,
+                            "window_id": win_mod.occurrence_id(ws.occurrence),
+                        },
+                    )
+                )
         elif reason == "target_reached":
             if ws.saw_power:
                 done("target_reached", EVENT_CHARGE_COMPLETE, confirmed=es.start_source == "telemetry")
@@ -199,7 +216,9 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
                 done("at_target")
                 reason = "at_target"
         elif want is PlugAction.ON:
-            if reason == "below_target_unreachable" and not ws.fyi_notified:
+            # Nothing to ask if a person gave tonight's starting point.
+            answered = es.start_source == "manual" and es.start_at is not None and es.start_at >= ws.occurrence
+            if reason == "below_target_unreachable" and not ws.fyi_notified and not answered:
                 ws = replace(ws, fyi_notified=True)
                 events.append(
                     Event(
@@ -338,7 +357,7 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
     )
 
 
-def _in_window(inp, ws, ps, estimate, at_target, now) -> tuple[str, Optional[PlugAction]]:
+def _in_window(inp, ws, ps, estimate, at_target, now, es_start_at=None) -> tuple[str, Optional[PlugAction]]:
     if ws.override is Override.OFF:
         return "manual_off", None
     if ws.override is Override.ON:
@@ -352,6 +371,14 @@ def _in_window(inp, ws, ps, estimate, at_target, now) -> tuple[str, Optional[Plu
     if estimate is None:
         return "waiting_for_soc", None
     if at_target:
+        # An estimate carried over from before this window opened knows
+        # nothing of the driving since. With a live source reachable, its
+        # silence means the car hasn't moved; without one, "already at
+        # target" is unconfirmed, and skipping the night must not be silent.
+        carried_over = es_start_at is not None and ws.occurrence is not None and es_start_at < ws.occurrence
+        unconfirmable = not inp.source_reachable or not inp.source_reports_live
+        if carried_over and unconfirmable and not ws.saw_power:
+            return "at_target_unconfirmed", PlugAction.OFF
         return "target_reached", PlugAction.OFF
     if not inp.source_reachable and inp.source_reports_live:
         return "below_target_unreachable", PlugAction.ON
@@ -437,7 +464,7 @@ def charging_status(*, reason, plug_on, action, charging_active, bypass, plugged
         return ChargingStatus.PLUG_ON_CAR_NOT_DRAWING
     if reason in ("window_close", "outside_window_we_own_it"):
         return ChargingStatus.WINDOW_CLOSED
-    if reason == "waiting_for_soc":
+    if reason in ("waiting_for_soc", "at_target_unconfirmed"):
         return ChargingStatus.WAITING_FOR_SOC
     if ws.result is Result.DONE and not ws.closed:
         if ws.done_reason == "target_reached":
@@ -452,10 +479,11 @@ def charging_status(*, reason, plug_on, action, charging_active, bypass, plugged
     return ChargingStatus.IDLE
 
 
-def mark_done_externally(state: CoreState, now: datetime) -> CoreState:
-    """mark_completion_notified: an automation claims tonight's completion,
-    so this integration sends no completion push of its own."""
-    return replace(state, window=win_mod.mark_done(state.window, "external", now))
+def claim_completion(state: CoreState) -> CoreState:
+    """mark_completion_notified: an automation claims tonight's completion
+    push, so this integration sends no charge_complete of its own. It does
+    NOT end the charge -- the plug carries on to target as usual."""
+    return replace(state, window=replace(state.window, complete_claimed=True))
 
 
 def reset_learning(state: CoreState) -> CoreState:

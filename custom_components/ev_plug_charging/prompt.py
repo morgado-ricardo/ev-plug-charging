@@ -47,6 +47,14 @@ def soc_prompt(
         ask = f"Still {last_soc:g}%? Confirm, or reply with what the car shows now."
         fix = "If that's wrong, set 'Current SoC' on the dashboard to what the car shows now."
         actions.append({"action": SOC_ACTION_CONFIRM + suffix, "title": f"Yes, {last_soc:g}%"})
+    elif last_soc is not None and data.get("reason") == "estimate_predates_window":
+        head = (
+            f"Not charging: the estimate carried over from the last charge is {last_soc:g}%"
+            + (f" (last reading{when})" if when else "")
+            + f", already at {target_txt}, and nothing newer can confirm it."
+        )
+        ask = "If the car was driven since, reply with what it shows now to charge."
+        fix = "If the car was driven since, set 'Current SoC' on the dashboard to what it shows now."
     elif last_soc is not None:
         why = {
             "source_unreachable": "The car's data source is unreachable",

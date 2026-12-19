@@ -152,6 +152,21 @@ HA/`aiohttp` types but defer those imports into function bodies (with
   scenario is never edited to make a change pass; if one is genuinely
   wrong, that's a conversation, not a diff.
 
+## This repository is public
+
+Everything committed or posted here — code, comments, docs, commit
+messages, PR descriptions, review replies — is public. Keep the owner's
+own setup out of it: the state of their accounts or credentials (an
+expired token, a login to redo), personal to-dos ("log back in before
+deploying"), their schedule or habits (the exact times their car charged
+or was driven), their notification targets, entity names or devices, and
+anything read from their Home Assistant, logs or vehicle API. Tell the
+owner those things in the conversation instead.
+
+An incident behind a regression scenario is described by what failed,
+in general terms ("a restart mid-charge read the plug as switched off by
+hand"), not as a diary of one person's night.
+
 ## House style
 
 Docstrings and comments explain *why*, not just *what*, and name the

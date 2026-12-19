@@ -25,7 +25,6 @@ from __future__ import annotations
 from typing import Any, Optional
 
 import voluptuous as vol
-from homeassistant.util import dt as dt_util
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
@@ -60,10 +59,9 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
     async def _mark_completion_notified(call: ServiceCall) -> None:
         coordinator = _get_coordinator(hass, call)
-        # An automation claiming tonight's completion, so it -- not this
-        # integration -- sends the notification.
-        now = dt_util.now()
-        await coordinator.async_update_state(lambda s: core.mark_done_externally(s, now))
+        # An automation claiming tonight's completion push, so it -- not
+        # this integration -- sends the notification. The charge carries on.
+        await coordinator.async_update_state(core.claim_completion)
 
     async def _refresh_source(call: ServiceCall) -> None:
         coordinator = _get_coordinator(hass, call)

@@ -19,6 +19,8 @@ import itertools
 from dataclasses import replace
 from datetime import time, timedelta
 
+import pytest
+
 
 from ev_plug_charging import core
 from ev_plug_charging.models import (
@@ -295,3 +297,84 @@ def test_unreachable_source_starts_on_the_estimate_and_says_so_once():
     _, d = core.step(state, base_inputs().set(now=dt(23, 1), source_reachable=False,
                                               telemetry=Reading(60.0, dt(18, 0))).build())
     assert not d.events
+
+
+# --------------------------------------------------------------------------- #
+# a carried-over estimate at target, with nothing to confirm it
+# --------------------------------------------------------------------------- #
+
+
+def _after_a_completed_charge():
+    """Last night ended at target; tonight's window opens with no newer reading."""
+    return CoreState(
+        window=WindowState(occurrence=dt(23, 0), closed=True, result=Result.DONE, done_reason="target_reached"),
+        estimate=EstimateState(start_soc=80.0, start_at=dt(6, 0, day=NEXT), start_source="telemetry"),
+        plug=PlugState(observed=PlugObserved.OFF),
+        last_tick_at=dt(22, 59, day=NEXT),
+        ha_started_at=dt(12, 0),
+    )
+
+
+@pytest.mark.parametrize("reachable, live", [(False, True), (True, False)])
+def test_a_carried_over_estimate_at_target_never_skips_the_night_silently(reachable, live):
+    state = _after_a_completed_charge()
+    events, actions = [], []
+    for minute in range(0, 120, 5):
+        inp = base_inputs().set(
+            now=dt(23, 0, day=NEXT) + timedelta(minutes=minute), window_open_edge=minute == 0,
+            plug=PlugObserved.OFF, telemetry=None, source_reachable=reachable, source_reports_live=live,
+        ).build()
+        state, d = core.step(state, inp)
+        events += d.events
+        actions.append(d.plug)
+        assert d.reason == "at_target_unconfirmed"
+    assert PlugAction.ON not in actions
+    assert [e.name for e in events] == ["ev_plug_charging_charge_not_started"]
+    assert events[0].data["reason"] == "estimate_predates_window"
+    assert events[0].data["last_soc"] == 80.0
+    assert state.window.result is not Result.DONE  # an answer can still start it
+
+    answer = base_inputs().set(
+        now=dt(1, 0, day=NEXT + timedelta(days=1)), plug=PlugObserved.OFF, telemetry=None,
+        source_reachable=reachable, source_reports_live=live,
+        manual=Reading(55.0, dt(1, 0, day=NEXT + timedelta(days=1))),
+    ).build()
+    _, d = core.step(state, answer)
+    assert d.plug is PlugAction.ON and d.reason in ("below_target", "below_target_unreachable")
+
+
+def test_a_reachable_live_source_trusts_its_silence():
+    """A live source that's reachable and hasn't reported means the car
+    hasn't moved: already at target, done, nothing to say."""
+    state = _after_a_completed_charge()
+    inp = base_inputs().set(now=dt(23, 0, day=NEXT), window_open_edge=True, plug=PlugObserved.OFF,
+                            telemetry=None, source_reachable=True).build()
+    state, d = core.step(state, inp)
+    assert d.reason == "at_target" and not d.events
+    assert state.window.result is Result.DONE
+
+
+# --------------------------------------------------------------------------- #
+# mark_completion_notified
+# --------------------------------------------------------------------------- #
+
+
+def test_claiming_the_completion_push_does_not_stop_the_charge():
+    state = core.claim_completion(_charging_state(dt(2, 0, day=NEXT)))
+    state = replace(state, estimate=replace(state.estimate, start_soc=78.0, energy_kwh=0.0))
+    observed, actions, events = PlugObserved.ON, [], []
+    for m in range(1, 60):
+        inp = base_inputs().set(
+            now=dt(2, 0, day=NEXT) + timedelta(minutes=m), plug=observed,
+            plug_power_w=1800.0 if observed is PlugObserved.ON else 0.0,
+            energy_meter_kwh=10.0 + m * 0.03, telemetry=None,
+        ).build()
+        state, d = core.step(state, inp)
+        actions.append((m, d.plug))
+        events += d.events
+        if d.plug is PlugAction.OFF:
+            observed = PlugObserved.OFF
+    first_off = next(m for m, a in actions if a is PlugAction.OFF)
+    assert first_off > 30  # ran on until the estimate reached target
+    assert state.window.done_reason == "target_reached"
+    assert not [e for e in events if e.name.endswith("charge_complete")]

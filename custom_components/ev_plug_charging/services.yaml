@@ -1,9 +1,10 @@
 mark_completion_notified:
   name: Mark completion notified
   description: >-
-    Claims the one-push-per-session completion latch, the way a car-confirmed
-    "Finished" status does. For an external automation that detects
-    completion by its own means and wants to own the notification.
+    Claims tonight's completion push, so an external automation that
+    detects completion by its own means can own the notification. This
+    integration then sends no charge_complete for this window; the charge
+    itself carries on to target as usual.
   fields:
     config_entry_id:
       name: Config entry

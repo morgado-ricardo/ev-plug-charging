@@ -463,3 +463,31 @@ async def test_r18_restart_mid_charge_with_the_plug_loading_late(world):
     await world.run(local(19, 8, 0), step=60)
     assert 79.0 <= world.car.soc <= 81.0
     assert len(world.events_named("charge_complete")) == 1
+
+
+async def test_r16_the_night_after_a_charge_with_the_car_driven_and_the_source_down(world):
+    """The estimate carries over from last night's charge -- 80 % -- but
+    the car was driven during the day, and with PSACC down nothing says so.
+    It must not skip the night silently: it says so once, and an answer
+    starts the charge."""
+    world.car = Car(soc=60.0)
+    await world.start(local(18, 21, 55))
+    await world.run(local(19, 8, 5), step=60)
+    assert len(world.events_named("charge_complete")) == 1
+
+    world.psacc.mode = "down"
+    world.car.soc = 60.0  # driven during the day
+    await world.run(local(19, 22, 30), step=300)
+
+    assert not world.plug_on
+    asked = world.events_named("charge_not_started")
+    assert len(asked) == 1 and asked[0][2]["reason"] == "estimate_predates_window"
+    assert world.decision.reason == "at_target_unconfirmed"
+
+    await world.coordinator.async_set_manual_soc(60.0)
+    await world.run(local(19, 22, 32), step=30)
+    assert world.plug_on
+    await world.run(local(20, 8, 0), step=60)
+    assert 79.0 <= world.car.soc <= 81.0
+    assert len(world.events_named("charge_complete")) == 2
+    assert not world.events_named("soc_confirm_requested")  # the person just said

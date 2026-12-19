@@ -97,6 +97,7 @@ def _window(d: dict[str, Any]) -> WindowState:
         fyi_notified=bool(d.get("fyi_notified", False)),
         not_started_notified=bool(d.get("not_started_notified", False)),
         evse_no_power_notified=bool(d.get("evse_no_power_notified", False)),
+        complete_claimed=bool(d.get("complete_claimed", False)),
         saw_power=bool(d.get("saw_power", False)),
         charge_started_at=_dt(d.get("charge_started_at")),
         charging_since=_dt(d.get("charging_since")),

@@ -249,6 +249,14 @@ If the car was driven since its last reading, that estimate is too high and
 the charge stops short unless someone answers — the trade-off for never
 losing a whole night waiting for an answer nobody is awake to give.
 
+**The estimate already at target, carried over from before the window
+opened, with nothing to confirm it** (the source unreachable, or No
+telemetry): it doesn't charge, but it never skips the night silently. It
+says so once (`charge_not_started`, reason `estimate_predates_window`) —
+"Not charging: the estimate carried over from the last charge is 80%…
+If the car was driven since, reply with what it shows now" — and any
+answer, or a newer reading, starts the charge.
+
 **No reading at all, ever** (or No telemetry configured on a fresh
 install): nothing starts until you answer, and the `charge_not_started`
 push asks instead:
@@ -444,9 +452,10 @@ push.
   (wakes the car).
 - **`ev_plug_charging.reset_rate_learning`** — forget the efficiency
   calibration samples. Use after a vehicle or capacity change.
-- **`ev_plug_charging.mark_completion_notified`** — mark tonight's window
-  occurrence done from outside, so an external automation can own the
-  completion without this integration also sending one.
+- **`ev_plug_charging.mark_completion_notified`** — claim tonight's
+  completion push from outside, so an external automation can own the
+  notification without this integration also sending one. The charge
+  itself carries on to target.
 - **`ev_plug_charging.vehicle_command`** — an escape hatch, not a feature:
   no entity, no dashboard card, no toggle. It exists because the integration
   already holds an authenticated, timed, error-handled connection to your
@@ -511,6 +520,7 @@ attribute `decision_reason`:
 | `stall_power_cycle` | The car stopped drawing; the plug is off for 30 s to restart it |
 | `stalled` / `car_finished` | Gave up after two power cycles / the car reported it is finished |
 | `waiting_for_soc` | No reading has ever been available. Won't start until you [give it one](#telling-it-the-state-of-charge-yourself) |
+| `at_target_unconfirmed` | The estimate from the last charge says it's already at target, and nothing newer can confirm it. Not charging; it has [asked](#telling-it-the-state-of-charge-yourself) |
 | `outside_window` / `outside_window_not_ours` | Outside the window; the second means the plug is on and a person switched it on. Check the window entities, and the clock |
 | `window_close` / `outside_window_we_own_it` | Turning off a plug it switched on, at or after the window close |
 | `emergency_low_soc` | Below the minimum, charging now regardless of the window |

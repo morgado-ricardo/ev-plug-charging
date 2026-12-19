@@ -127,6 +127,8 @@ class WindowState:
     fyi_notified: bool = False
     not_started_notified: bool = False
     evse_no_power_notified: bool = False
+    # an automation claimed the completion push (mark_completion_notified)
+    complete_claimed: bool = False
     # power was seen flowing through our plug this occurrence
     saw_power: bool = False
     charge_started_at: Optional[datetime] = None  # first current this occurrence
