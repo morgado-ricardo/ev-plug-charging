@@ -131,8 +131,6 @@ class WindowState:
     # power was seen flowing through our plug this occurrence
     saw_power: bool = False
     charge_started_at: Optional[datetime] = None  # first current this occurrence
-    # EstimateState.last_charge_at as it was before this occurrence's charge
-    prior_charge_at: Optional[datetime] = None
     charging_since: Optional[datetime] = None  # current flowing continuously since
     energy_at_open: float = 0.0  # EstimateState.energy_kwh when it opened
 
@@ -156,6 +154,9 @@ class EstimateState:
     efficiency_samples: tuple[float, ...] = ()
     # last moment current flowed through our plug, window or not
     last_charge_at: Optional[datetime] = None
+    # where the last pause of DRIVE_GAP_MIN_SECONDS or more began: a reading
+    # older than this may not include driving since
+    drive_gap_after: Optional[datetime] = None
 
 
 @dataclass(frozen=True)

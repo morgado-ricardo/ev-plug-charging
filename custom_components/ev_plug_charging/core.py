@@ -118,12 +118,10 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
             result=Result.CHARGING if ws.result is Result.PENDING else ws.result,
             charge_started_at=ws.charge_started_at or now,
             charging_since=ws.charging_since or now,
-            prior_charge_at=ws.prior_charge_at if ws.charge_started_at else es.last_charge_at,
         )
     elif not charging_active:
         ws = replace(ws, charging_since=None)
-    if charging_active:
-        es = replace(es, last_charge_at=now)
+    es = est_mod.note_current(es, now, charging_active)
 
     # A person switching the plug inside the window wins for the occurrence.
     if in_window and person_edge is PlugObserved.OFF:
@@ -260,8 +258,7 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
     ):
         # The one push about a charge starting. If the reading it started
         # from may not know about driving since, it asks for the level too.
-        stale = smart and est_mod.is_stale(es, ws.charge_started_at or now, ws.prior_charge_at,
-                                           SOC_STALE_MAX_AGE_SECONDS)
+        stale = smart and est_mod.is_stale(es, now, SOC_STALE_MAX_AGE_SECONDS)
         ws = replace(ws, started_notified=True)
         events.append(
             Event(
@@ -384,7 +381,7 @@ def _in_window(inp, ws, ps, estimate, at_target, now, es) -> tuple[str, Optional
         # cached reading when the car's cloud link is dead. Skipping the
         # night on one is said out loud, and an answer or a newer reading,
         # typed in at any time, starts the charge.
-        stale = est_mod.is_stale(es, now, es.last_charge_at, SOC_STALE_MAX_AGE_SECONDS)
+        stale = est_mod.is_stale(es, now, SOC_STALE_MAX_AGE_SECONDS)
         if stale and not ws.saw_power:
             return "at_target_unconfirmed", PlugAction.OFF
         return "target_reached", PlugAction.OFF

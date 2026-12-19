@@ -148,6 +148,9 @@ CHARGE_STARTED_NOTIFY_DELAY_SECONDS = 120
 # not know about the driving since: the charge-started push then asks for
 # the battery level instead of just announcing the charge.
 SOC_STALE_MAX_AGE_SECONDS = 12 * 3600
+# A pause in current at least this long is a chance the car was unplugged
+# and driven; a shorter one (a stall cycle, the car pausing) is not.
+DRIVE_GAP_MIN_SECONDS = 30 * 60
 BYPASS_DEBOUNCE_SECONDS = 300
 EVSE_NO_POWER_DWELL_SECONDS = 300
 

@@ -238,8 +238,9 @@ only while it is the reading in use.
 **One push per charge, when current starts flowing.** The window opening
 says nothing — the car may not be home yet. Once the car has drawn
 current for two minutes, `charge_started` says "Charging from 62% to
-80%." If the reading the estimate started from is stale — taken before the
-last charge ended, or more than 12 hours old — the same push asks:
+80%." If the reading the estimate started from is stale — taken before a
+pause in charging of 30 minutes or more (time enough to unplug and drive),
+or more than 12 hours old — the same push asks:
 
 > Charging started from an estimate of 50% (last reading 18 Dec 18:00),
 > which may not include driving since. It will stop at 80%. Still 50%?
@@ -261,8 +262,8 @@ If the car was driven since its last reading, that estimate is too high and
 the charge stops short unless someone answers — the trade-off for never
 losing a whole night waiting for an answer nobody is awake to give.
 
-**The estimate already at target, but stale** (taken before the last
-charge ended or more than 12 hours ago, with nothing newer: the source
+**The estimate already at target, but stale** (taken before such a pause
+or more than 12 hours ago, with nothing newer: the source
 unreachable, PSACC serving a stale cache, the car simply asleep, or No
 telemetry): it doesn't charge, but it never skips the night silently. It
 says so once, a few minutes after the window opens (`charge_not_started`,

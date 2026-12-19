@@ -99,7 +99,6 @@ def _window(d: dict[str, Any]) -> WindowState:
         complete_claimed=bool(d.get("complete_claimed", False)),
         saw_power=bool(d.get("saw_power", False)),
         charge_started_at=_dt(d.get("charge_started_at")),
-        prior_charge_at=_dt(d.get("prior_charge_at")),
         charging_since=_dt(d.get("charging_since")),
         energy_at_open=float(d.get("energy_at_open", 0.0)),
     )
@@ -123,6 +122,7 @@ def _estimate(d: dict[str, Any]) -> EstimateState:
         calib_energy_kwh=d.get("calib_energy_kwh"),
         efficiency_samples=tuple(float(x) for x in d.get("efficiency_samples", [])),
         last_charge_at=_dt(d.get("last_charge_at")),
+        drive_gap_after=_dt(d.get("drive_gap_after")),
     )
 
 

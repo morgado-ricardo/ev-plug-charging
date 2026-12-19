@@ -331,6 +331,44 @@ def test_a_charge_starting_on_an_old_reading_asks_for_the_level():
     assert events[0][1].data["stale"] is True  # thirteen hours old
 
 
+def test_a_charge_running_across_the_window_opening_is_not_a_pause():
+    """A level typed at 18:00 and a charge that runs on from then (a plug a
+    person left on) through the window opening: the car was never
+    unplugged, so the reading is still good and the push only announces."""
+    state = CoreState()
+    events = []
+    for m in range(0, 5 * 60 + 5):
+        now = dt(18, 0) + timedelta(minutes=m)
+        inp = base_inputs().set(
+            now=now, window_open_edge=now == dt(23, 0), plug=PlugObserved.ON, plug_power_w=1800.0,
+            energy_meter_kwh=10.0 + m * 0.03, telemetry=None, source_reachable=False,
+            manual=Reading(10.0, dt(18, 0)),
+        ).build()
+        state, d = core.step(state, inp)
+        events += d.events
+    started = [e for e in events if e.name.endswith("charge_started")]
+    assert len(started) == 1 and started[0].data["stale"] is False
+    assert state.estimate.drive_gap_after is None
+
+
+def test_a_short_pause_is_not_a_chance_to_drive():
+    """Current stops for five minutes before the push: too short to have
+    driven, so a reading from before it is still good."""
+    state = CoreState(estimate=EstimateState(start_soc=60.0, start_at=dt(22, 30), start_source="manual"))
+    events = []
+    for m in range(0, 15):
+        flowing = not 1 <= m < 6
+        inp = base_inputs().set(
+            now=dt(23, 0) + timedelta(minutes=m), window_open_edge=m == 0, plug=PlugObserved.ON,
+            plug_power_w=1800.0 if flowing else 0.0, energy_meter_kwh=10.0 + m * 0.03,
+            telemetry=None, source_reachable=False,
+        ).build()
+        state, d = core.step(state, inp)
+        events += d.events
+    started = [e for e in events if e.name.endswith("charge_started")]
+    assert len(started) == 1 and started[0].data["stale"] is False
+
+
 def test_a_level_typed_in_before_the_window_opens_is_tonight_s_answer():
     """Typed at 17:00 on getting home, after last night's charge: the
     charge starts from it and the push only announces it."""

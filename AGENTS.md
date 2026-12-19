@@ -95,14 +95,16 @@ HA/`aiohttp` types but defer those imports into function bodies (with
   is `charge_started`, once current has flowed for
   `CHARGE_STARTED_NOTIFY_DELAY_SECONDS`. It asks for the battery level
   (with buttons) only when the starting reading is stale — taken before
-  the last charge ended, or older than `SOC_STALE_MAX_AGE_SECONDS`
-  (`estimate.is_stale`). The exceptions are nights that would otherwise
+  a pause in current of `DRIVE_GAP_MIN_SECONDS` or more (time enough to
+  unplug and drive), or older than `SOC_STALE_MAX_AGE_SECONDS`
+  (`estimate.is_stale`). A charge that simply keeps running, across the
+  window opening or not, is not a pause. The exceptions are nights that would otherwise
   be skipped in silence: no reading at all (R6), or a stale estimate
   already at target (`charge_not_started`, reason `estimate_stale`).
 - **A level typed in counts whenever it is typed.** A person enters what
   the car shows on getting home, at 17:00 or 23:00; staleness is about
-  when the reading was taken relative to the last charge, never relative
-  to the window.
+  when the reading was taken relative to the last pause in charging,
+  never relative to the window.
 - **Every newer trusted reading rebases the estimate; nothing else moves
   it backwards.** Telemetry and a person's answer are both readings; the
   newer one wins, and a person wins a tie. "Set to X%" while charging is
