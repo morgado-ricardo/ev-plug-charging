@@ -315,16 +315,25 @@ def _after_a_completed_charge():
     )
 
 
-@pytest.mark.parametrize("reachable, live", [(False, True), (True, False)])
-def test_a_carried_over_estimate_at_target_never_skips_the_night_silently(reachable, live):
+@pytest.mark.parametrize(
+    "reachable, live, telemetry",
+    [
+        (False, True, None),  # source down
+        (True, False, None),  # no telemetry configured
+        (True, True, Reading(80.0, dt(6, 0, day=NEXT))),  # PSACC up, serving last night's cache
+    ],
+)
+def test_a_carried_over_estimate_at_target_never_skips_the_night_silently(reachable, live, telemetry):
     state = _after_a_completed_charge()
     events, actions = [], []
-    for minute in range(0, 120, 5):
+    for minute in range(0, 120, 1):
         inp = base_inputs().set(
             now=dt(23, 0, day=NEXT) + timedelta(minutes=minute), window_open_edge=minute == 0,
-            plug=PlugObserved.OFF, telemetry=None, source_reachable=reachable, source_reports_live=live,
+            plug=PlugObserved.OFF, telemetry=telemetry, source_reachable=reachable, source_reports_live=live,
         ).build()
         state, d = core.step(state, inp)
+        if d.events:
+            assert minute >= 3  # after the start grace, not at the open itself
         events += d.events
         actions.append(d.plug)
         assert d.reason == "at_target_unconfirmed"
@@ -335,7 +344,7 @@ def test_a_carried_over_estimate_at_target_never_skips_the_night_silently(reacha
     assert state.window.result is not Result.DONE  # an answer can still start it
 
     answer = base_inputs().set(
-        now=dt(1, 0, day=NEXT + timedelta(days=1)), plug=PlugObserved.OFF, telemetry=None,
+        now=dt(1, 0, day=NEXT + timedelta(days=1)), plug=PlugObserved.OFF, telemetry=telemetry,
         source_reachable=reachable, source_reports_live=live,
         manual=Reading(55.0, dt(1, 0, day=NEXT + timedelta(days=1))),
     ).build()
@@ -343,12 +352,16 @@ def test_a_carried_over_estimate_at_target_never_skips_the_night_silently(reacha
     assert d.plug is PlugAction.ON and d.reason in ("below_target", "below_target_unreachable")
 
 
-def test_a_reachable_live_source_trusts_its_silence():
-    """A live source that's reachable and hasn't reported means the car
-    hasn't moved: already at target, done, nothing to say."""
+def test_a_reading_from_this_window_confirms_at_target_quietly():
+    """The car reported 80 % after the window opened: it really is at
+    target, so the night is done with nothing to say."""
     state = _after_a_completed_charge()
     inp = base_inputs().set(now=dt(23, 0, day=NEXT), window_open_edge=True, plug=PlugObserved.OFF,
-                            telemetry=None, source_reachable=True).build()
+                            telemetry=Reading(80.0, dt(6, 0, day=NEXT)), source_reachable=True).build()
+    state, d = core.step(state, inp)
+    assert d.reason == "at_target_unconfirmed" and not d.events
+    inp = base_inputs().set(now=dt(23, 2, day=NEXT), plug=PlugObserved.OFF,
+                            telemetry=Reading(80.0, dt(23, 1, day=NEXT)), source_reachable=True).build()
     state, d = core.step(state, inp)
     assert d.reason == "at_target" and not d.events
     assert state.window.result is Result.DONE

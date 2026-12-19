@@ -195,7 +195,10 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
                     )
                 )
         elif reason == "at_target_unconfirmed":
-            if not ws.not_started_notified:
+            # A live car reports soon after the window opens; give it the
+            # same grace as a missing reading before saying anything.
+            settled = _held(ws.occurrence, now) >= WINDOW_START_GRACE_SECONDS
+            if settled and not ws.not_started_notified:
                 ws = replace(ws, not_started_notified=True)
                 events.append(
                     Event(
@@ -372,12 +375,13 @@ def _in_window(inp, ws, ps, estimate, at_target, now, es_start_at=None) -> tuple
         return "waiting_for_soc", None
     if at_target:
         # An estimate carried over from before this window opened knows
-        # nothing of the driving since. With a live source reachable, its
-        # silence means the car hasn't moved; without one, "already at
-        # target" is unconfirmed, and skipping the night must not be silent.
+        # nothing of the driving since. A reachable source proves nothing:
+        # PSACC keeps answering with its cached reading when the car's
+        # cloud link is dead. Only a reading from this occurrence confirms
+        # "already at target"; without one, skipping the night is said out
+        # loud, and an answer or a newer reading starts the charge.
         carried_over = es_start_at is not None and ws.occurrence is not None and es_start_at < ws.occurrence
-        unconfirmable = not inp.source_reachable or not inp.source_reports_live
-        if carried_over and unconfirmable and not ws.saw_power:
+        if carried_over and not ws.saw_power:
             return "at_target_unconfirmed", PlugAction.OFF
         return "target_reached", PlugAction.OFF
     if not inp.source_reachable and inp.source_reports_live:

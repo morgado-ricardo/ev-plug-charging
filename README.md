@@ -250,8 +250,9 @@ the charge stops short unless someone answers — the trade-off for never
 losing a whole night waiting for an answer nobody is awake to give.
 
 **The estimate already at target, carried over from before the window
-opened, with nothing to confirm it** (the source unreachable, or No
-telemetry): it doesn't charge, but it never skips the night silently. It
+opened, with no reading since** (the source unreachable, PSACC serving a
+stale cache, the car simply asleep, or No telemetry): it doesn't charge,
+but it never skips the night silently. It
 says so once (`charge_not_started`, reason `estimate_predates_window`) —
 "Not charging: the estimate carried over from the last charge is 80%…
 If the car was driven since, reply with what it shows now" — and any
@@ -520,7 +521,7 @@ attribute `decision_reason`:
 | `stall_power_cycle` | The car stopped drawing; the plug is off for 30 s to restart it |
 | `stalled` / `car_finished` | Gave up after two power cycles / the car reported it is finished |
 | `waiting_for_soc` | No reading has ever been available. Won't start until you [give it one](#telling-it-the-state-of-charge-yourself) |
-| `at_target_unconfirmed` | The estimate from the last charge says it's already at target, and nothing newer can confirm it. Not charging; it has [asked](#telling-it-the-state-of-charge-yourself) |
+| `at_target_unconfirmed` | The estimate from the last charge says it's already at target, and no reading since the window opened confirms it. Not charging; it has [asked](#telling-it-the-state-of-charge-yourself) |
 | `outside_window` / `outside_window_not_ours` | Outside the window; the second means the plug is on and a person switched it on. Check the window entities, and the clock |
 | `window_close` / `outside_window_we_own_it` | Turning off a plug it switched on, at or after the window close |
 | `emergency_low_soc` | Below the minimum, charging now regardless of the window |
