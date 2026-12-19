@@ -33,6 +33,10 @@ were only caught once tier 2 actually ran —
   observable once real entity registration is exercised.
 - A teardown/unload bug that only a real config-entry lifecycle triggers.
 
+CI (`.github/workflows/test.yml`) refuses that trap: it runs pytest with
+`-rs` and fails the job if anything was skipped, so a green CI run means
+both tiers ran in full.
+
 **So: when reporting verification, say which tier actually ran.** "101
 tests passed" is not informative on its own if tier 2 was skipped — say
 "101 passed, tier 2 (N tests) ran / tier 2 skipped (dependency not
