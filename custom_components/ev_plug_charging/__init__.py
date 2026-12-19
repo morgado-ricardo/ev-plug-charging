@@ -22,6 +22,7 @@ from .const import (
     CONF_EFFICIENCY_PRIOR,
     CONF_NOTIFY_SERVICE,
     CONF_NOTIFY_TARGETS,
+    CONF_RESCUE_REFRESH_ENABLED,
     CONF_SOURCE_TYPE,
     CONFIG_VERSION,
     DEFAULT_CHARGE_EFFICIENCY,
@@ -116,6 +117,11 @@ async def async_migrate_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> bo
     stale value in `data` and the current one in `options` simultaneously.
     So both dicts are popped unconditionally, not short-circuited, with
     `options` winning as the more recent value when both are present.
+
+    v4 -> v5: CONF_RESCUE_REFRESH_ENABLED is deleted. The rescue wakeup it
+    controlled was removed, and nothing reads the key; left in place it
+    would sit in the entry forever, since only a later Options save would
+    drop it. Popped from both dicts for the same reason as above.
     """
     if entry.version == CONFIG_VERSION:
         return True
@@ -149,6 +155,10 @@ async def async_migrate_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> bo
             CONF_CHARGE_CURRENT_A, legacy_power_kw * 1000.0 / SUPPLY_VOLTAGE_V
         )
         data.setdefault(CONF_EFFICIENCY_PRIOR, legacy_efficiency)
+
+    if entry.version < 5:
+        data.pop(CONF_RESCUE_REFRESH_ENABLED, None)
+        options.pop(CONF_RESCUE_REFRESH_ENABLED, None)
 
     hass.config_entries.async_update_entry(
         entry, data=data, options=options, version=CONFIG_VERSION

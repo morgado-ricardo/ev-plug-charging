@@ -1459,3 +1459,50 @@ async def test_charging_status_sensor_is_an_enum_with_every_status(hass, aioclie
     assert state.state == coordinator.last_decision.status.value
     assert state.state == ChargingStatus.WAITING_FOR_WINDOW.value
     assert state.attributes["decision_reason"] == coordinator.last_decision.reason
+
+
+async def test_migrate_v4_to_v5_drops_the_rescue_refresh_option(hass, aioclient_mock):
+    """The v4 -> v5 arm: the rescue wakeup is gone, so its on/off option is
+    deleted from both `data` (setup wizard) and `options` (Options save),
+    and every other value is left exactly as it was."""
+    from ev_plug_charging.const import (
+        CONF_CHARGE_CURRENT_A,
+        CONF_PLUG_POWER_SENSOR,
+        CONF_PLUG_SWITCH,
+        CONF_PSACC_URL,
+        CONF_RESCUE_REFRESH_ENABLED,
+        CONF_SOURCE_TYPE,
+        CONF_VIN,
+        CONFIG_VERSION,
+        DOMAIN,
+        SOURCE_TYPE_PSACC,
+    )
+
+    hass.states.async_set("switch.plug", "off")
+    hass.states.async_set("sensor.plug_power", "0")
+    aioclient_mock.get(
+        "http://psacc.example/get_vehicleinfo/VF1TESTVIN?from_cache=1",
+        json=VEHICLE_INFO_RESPONSE,
+    )
+
+    data = {
+        CONF_SOURCE_TYPE: SOURCE_TYPE_PSACC,
+        CONF_PSACC_URL: "http://psacc.example",
+        CONF_VIN: "VF1TESTVIN",
+        CONF_PLUG_SWITCH: "switch.plug",
+        CONF_PLUG_POWER_SENSOR: "sensor.plug_power",
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=4,
+        data={**data, CONF_RESCUE_REFRESH_ENABLED: True},
+        options={CONF_CHARGE_CURRENT_A: 8.0, CONF_RESCUE_REFRESH_ENABLED: False},
+    )
+    entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.version == CONFIG_VERSION
+    assert dict(entry.data) == data
+    assert dict(entry.options) == {CONF_CHARGE_CURRENT_A: 8.0}

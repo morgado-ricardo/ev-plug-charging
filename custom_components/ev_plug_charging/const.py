@@ -30,7 +30,9 @@ PLATFORMS = [
 # for, since nobody knows it either. async_migrate_entry converts the old kW
 # figure to the equivalent amps at 230V and carries the old efficiency value
 # forward unchanged as the new prior.
-CONFIG_VERSION = 4
+# v5 drops CONF_RESCUE_REFRESH_ENABLED: the rescue wakeup it switched on was
+# removed, so the key is dead weight in older entries.
+CONFIG_VERSION = 5
 
 # --- Telemetry sources -------------------------------------------------------
 # The state-of-charge provider is pluggable: `sources/` holds one module per
@@ -110,6 +112,9 @@ MAX_POLL_INTERVAL_SECONDS = 600
 # "mobile_app_phone". Read only by async_migrate_entry now -- nothing else
 # should reference this key.
 CONF_NOTIFY_SERVICE = "notify_service"
+# Legacy (pre-v5): switched the mid-charge rescue wakeup on or off. That
+# wakeup no longer exists; read only by async_migrate_entry, to delete it.
+CONF_RESCUE_REFRESH_ENABLED = "rescue_refresh_enabled"
 # v3+: a list of targets, each either a legacy notify.<service> name or a
 # notify.* entity id. See notify.py for why both forms have to be supported:
 # only the legacy form can carry the critical-alert payload.
