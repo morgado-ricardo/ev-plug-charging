@@ -1411,7 +1411,7 @@ async def test_answer_while_charging_rebases_the_estimate_at_the_charge_start(
     assert coordinator.last_decision.soc_origin == "manual"
 
 
-async def test_soc_confirm_requested_push_carries_the_question(hass):
+async def test_a_stale_charge_started_push_carries_the_question(hass):
     from ev_plug_charging.const import CONF_NOTIFY_TARGETS, DOMAIN, SOC_PROMPT_TAG
     from ev_plug_charging.models import Event
     from ev_plug_charging.notify import async_dispatch_events
@@ -1424,17 +1424,25 @@ async def test_soc_confirm_requested_push_carries_the_question(hass):
         entry,
         [
             Event(
-                name=f"{DOMAIN}_soc_confirm_requested",
-                data={"last_soc": 50.0, "target_soc": 80.0, "window_id": "2026-09-12"},
-            )
+                name=f"{DOMAIN}_charge_started",
+                data={"projected_soc": 50.0, "last_soc": 50.0, "target_soc": 80.0, "mode": "smart",
+                      "stale": True, "window_id": "2026-09-12"},
+            ),
+            Event(
+                name=f"{DOMAIN}_charge_started",
+                data={"projected_soc": 50.0, "last_soc": 50.0, "target_soc": 80.0, "mode": "smart",
+                      "stale": False, "window_id": "2026-09-12"},
+            ),
         ],
     )
-    assert len(calls) == 1
-    payload = calls[0].data
-    assert payload["title"] == "EV charging from the estimate"
-    assert payload["message"].startswith("Charging from the estimate, 50%")
-    assert payload["data"]["tag"] == SOC_PROMPT_TAG
-    assert [a["title"] for a in payload["data"]["actions"]] == ["Yes, 50%", "Enter SoC"]
+    assert len(calls) == 2
+    asked, told = calls[0].data, calls[1].data
+    assert asked["title"] == "EV charging started"
+    assert asked["message"].startswith("Charging started from an estimate of 50%")
+    assert asked["data"]["tag"] == SOC_PROMPT_TAG
+    assert [a["title"] for a in asked["data"]["actions"]] == ["Yes, 50%", "Enter SoC"]
+    assert told["message"] == "Charging from 50% to 80%."
+    assert "actions" not in told["data"]
 
 
 async def test_charging_status_sensor_is_an_enum_with_every_status(hass, aioclient_mock):

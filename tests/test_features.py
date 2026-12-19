@@ -316,17 +316,20 @@ async def test_r15_nothing_plugged_in_then_the_car_arrives(world):
     assert not world.events_named("charge_complete")
     assert not world.events_named("evse_no_power")  # the car says: not plugged
     assert world.entity("sensor", "charging_status").state == "plug_on_no_power"
+    assert not world.events_named("charge_started")  # nothing flowing, nothing said
 
     world.car.connected = True
     await world.run(local(19, 8, 0), step=60)
     assert world.entity("sensor", "charge_started_at").state.startswith("2026-12-19T02:0")
+    assert len(world.events_named("charge_started")) == 1
     assert 79.0 <= world.car.soc <= 81.0
 
 
 # --------------------------------------------------------------------------- #
-# R16: PSACC unreachable all night -> start on the estimate and say so once
-# (with buttons to correct it); stop at target on measured energy; and with
-# no reading ever, never start and never read as "at target"
+# R16: PSACC unreachable all night -> start on the estimate; the one push is
+# the charge starting, asking for the level (with buttons) only when the
+# estimate is stale; stop at target on measured energy; and with no reading
+# ever, never start and never read as "at target"
 # --------------------------------------------------------------------------- #
 
 
@@ -337,9 +340,10 @@ async def test_r16_unreachable_starts_on_the_estimate_and_stops_at_target(world)
     await world.run(local(19, 8, 30), step=60)
 
     assert len(ons(world)) == 1 and ons(world)[0] == local(18, 22, 0)
-    fyi = world.events_named("soc_confirm_requested")
-    assert len(fyi) == 1 and fyi[0][2]["last_soc"] == 60.0
-    assert "EV charging from the estimate" in world.push_titles()
+    started = world.events_named("charge_started")
+    assert len(started) == 1 and started[0][2]["last_soc"] == pytest.approx(60.0, abs=0.5)  # 2 min in
+    assert started[0][2]["stale"] is False  # four hours old, nothing charged since
+    assert world.push_titles().count("EV charging started") == 1
     assert len(offs(world)) == 1
     assert 79.0 <= world.car.soc <= 81.0
     complete = world.events_named("charge_complete")
@@ -469,7 +473,7 @@ async def test_r16_the_night_after_a_charge_with_the_car_driven_and_the_source_d
     """The estimate carries over from last night's charge -- 80 % -- but
     the car was driven during the day, and with PSACC down nothing says so.
     It must not skip the night silently: it says so once, and an answer
-    starts the charge."""
+    starts the charge -- announced, not asked about again."""
     world.car = Car(soc=60.0)
     await world.start(local(18, 21, 55))
     await world.run(local(19, 8, 5), step=60)
@@ -481,7 +485,7 @@ async def test_r16_the_night_after_a_charge_with_the_car_driven_and_the_source_d
 
     assert not world.plug_on
     asked = world.events_named("charge_not_started")
-    assert len(asked) == 1 and asked[0][2]["reason"] == "estimate_predates_window"
+    assert len(asked) == 1 and asked[0][2]["reason"] == "estimate_stale"
     assert world.decision.reason == "at_target_unconfirmed"
 
     await world.coordinator.async_set_manual_soc(60.0)
@@ -490,4 +494,5 @@ async def test_r16_the_night_after_a_charge_with_the_car_driven_and_the_source_d
     await world.run(local(20, 8, 0), step=60)
     assert 79.0 <= world.car.soc <= 81.0
     assert len(world.events_named("charge_complete")) == 2
-    assert not world.events_named("soc_confirm_requested")  # the person just said
+    started = world.events_named("charge_started")
+    assert started[-1][2]["stale"] is False  # the person just said

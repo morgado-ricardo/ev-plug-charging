@@ -99,6 +99,19 @@ def energy_at(es: EstimateState, at: datetime) -> float:
     return es.energy_kwh
 
 
+def is_stale(
+    es: EstimateState, now: datetime, last_charge_at: Optional[datetime], max_age_s: float
+) -> bool:
+    """The starting reading may not know about driving since: it was taken
+    before the last charge ended, or it is older than max_age_s. A reading
+    a person types in after getting home is neither, whenever it is typed."""
+    if es.start_at is None:
+        return True
+    if last_charge_at is not None and es.start_at < last_charge_at:
+        return True
+    return (now - es.start_at).total_seconds() > max_age_s
+
+
 def take_reading(
     es: EstimateState,
     now: datetime,

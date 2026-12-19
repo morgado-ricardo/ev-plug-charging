@@ -124,7 +124,6 @@ class WindowState:
     override: Override = Override.NONE
     # one-per-occurrence notification latches
     started_notified: bool = False
-    fyi_notified: bool = False
     not_started_notified: bool = False
     evse_no_power_notified: bool = False
     # an automation claimed the completion push (mark_completion_notified)
@@ -132,6 +131,8 @@ class WindowState:
     # power was seen flowing through our plug this occurrence
     saw_power: bool = False
     charge_started_at: Optional[datetime] = None  # first current this occurrence
+    # EstimateState.last_charge_at as it was before this occurrence's charge
+    prior_charge_at: Optional[datetime] = None
     charging_since: Optional[datetime] = None  # current flowing continuously since
     energy_at_open: float = 0.0  # EstimateState.energy_kwh when it opened
 
@@ -153,6 +154,8 @@ class EstimateState:
     calib_soc: Optional[float] = None
     calib_energy_kwh: Optional[float] = None
     efficiency_samples: tuple[float, ...] = ()
+    # last moment current flowed through our plug, window or not
+    last_charge_at: Optional[datetime] = None
 
 
 @dataclass(frozen=True)

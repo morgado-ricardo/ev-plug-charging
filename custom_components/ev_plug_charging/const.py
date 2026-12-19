@@ -144,6 +144,10 @@ WINDOW_START_GRACE_SECONDS = 180
 # noisy on a timescale shorter than this and acting on the noise is worse
 # than acting late.
 CHARGE_STARTED_NOTIFY_DELAY_SECONDS = 120
+# A starting reading older than this, or older than the last charge, may
+# not know about the driving since: the charge-started push then asks for
+# the battery level instead of just announcing the charge.
+SOC_STALE_MAX_AGE_SECONDS = 12 * 3600
 BYPASS_DEBOUNCE_SECONDS = 300
 EVSE_NO_POWER_DWELL_SECONDS = 300
 
@@ -216,7 +220,6 @@ EVENT_SOC_FULL = f"{DOMAIN}_soc_full"
 EVENT_CHARGE_STALLED = f"{DOMAIN}_charge_stalled"
 # Smart mode started on the last reading of an unreachable source and is
 # asking whether it still holds (an FYI with answer buttons).
-EVENT_SOC_CONFIRM_REQUESTED = f"{DOMAIN}_soc_confirm_requested"
 EVENT_RESTART_RECONCILED_OFF = f"{DOMAIN}_restart_reconciled_off"
 EVENT_AUX_BATTERY_LOW = f"{DOMAIN}_aux_battery_low"
 EVENT_AUX_BATTERY_CRITICAL = f"{DOMAIN}_aux_battery_critical"

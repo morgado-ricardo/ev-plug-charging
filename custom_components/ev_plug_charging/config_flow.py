@@ -169,6 +169,15 @@ def _advanced_schema(defaults: dict[str, Any]) -> vol.Schema:
     )
 
 
+_MUTABLE_EVENTS = (
+    "charge_started",
+    "charge_not_started",
+    "bypass_detected",
+    "evse_no_power",
+    "charge_stalled",
+)
+
+
 class EvPlugChargingConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = CONFIG_VERSION
 
@@ -353,17 +362,15 @@ class EvPlugChargingOptionsFlow(config_entries.OptionsFlow):
                     )
                 ),
                 vol.Optional(
-                    CONF_MUTED_EVENTS, default=defaults.get(CONF_MUTED_EVENTS, [])
+                    CONF_MUTED_EVENTS,
+                    # An event that no longer exists (soc_confirm_requested)
+                    # would fail the selector's validation on save.
+                    default=[
+                        e for e in defaults.get(CONF_MUTED_EVENTS, []) if e in _MUTABLE_EVENTS
+                    ],
                 ): selector.SelectSelector(
                     selector.SelectSelectorConfig(
-                        options=[
-                            "charge_started",
-                            "charge_not_started",
-                            "soc_confirm_requested",
-                            "bypass_detected",
-                            "evse_no_power",
-                            "charge_stalled",
-                        ],
+                        options=list(_MUTABLE_EVENTS),
                         multiple=True,
                         mode=selector.SelectSelectorMode.DROPDOWN,
                     )

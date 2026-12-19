@@ -86,10 +86,23 @@ HA/`aiohttp` types but defer those imports into function bodies (with
 - **Fail closed, but never fail silent.** With no estimate at all (never a
   reading), Smart does not start — and pushes once the grace expires (R6).
   With an *unreachable* source, the estimate carried over from the last
-  charge is a real starting point, just unconfirmed: Smart starts on it
-  and says so once (`soc_confirm_requested`), and the same estimate stops
-  the charge at target if nobody answers (R16). Waiting for an answer
-  costs the whole night when nobody is awake to give one.
+  charge is a real starting point, just unconfirmed: Smart starts on it,
+  and the same estimate stops the charge at target if nobody answers
+  (R16). Waiting for an answer costs the whole night when nobody is awake
+  to give one.
+- **A push is about a charge, not about a clock.** The window opening says
+  nothing; the car may not even be home. The one push for a night's charge
+  is `charge_started`, once current has flowed for
+  `CHARGE_STARTED_NOTIFY_DELAY_SECONDS`. It asks for the battery level
+  (with buttons) only when the starting reading is stale — taken before
+  the last charge ended, or older than `SOC_STALE_MAX_AGE_SECONDS`
+  (`estimate.is_stale`). The exceptions are nights that would otherwise
+  be skipped in silence: no reading at all (R6), or a stale estimate
+  already at target (`charge_not_started`, reason `estimate_stale`).
+- **A level typed in counts whenever it is typed.** A person enters what
+  the car shows on getting home, at 17:00 or 23:00; staleness is about
+  when the reading was taken relative to the last charge, never relative
+  to the window.
 - **Every newer trusted reading rebases the estimate; nothing else moves
   it backwards.** Telemetry and a person's answer are both readings; the
   newer one wins, and a person wins a tie. "Set to X%" while charging is

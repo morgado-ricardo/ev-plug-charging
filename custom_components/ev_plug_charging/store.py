@@ -10,7 +10,7 @@ per-session bookkeeping that the new machines rebuild on their own.
 """
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import datetime
 from enum import Enum
 from typing import Any, Optional
@@ -94,12 +94,12 @@ def _window(d: dict[str, Any]) -> WindowState:
         done_at=_dt(d.get("done_at")),
         override=_enum(Override, d.get("override"), w.override),
         started_notified=bool(d.get("started_notified", False)),
-        fyi_notified=bool(d.get("fyi_notified", False)),
         not_started_notified=bool(d.get("not_started_notified", False)),
         evse_no_power_notified=bool(d.get("evse_no_power_notified", False)),
         complete_claimed=bool(d.get("complete_claimed", False)),
         saw_power=bool(d.get("saw_power", False)),
         charge_started_at=_dt(d.get("charge_started_at")),
+        prior_charge_at=_dt(d.get("prior_charge_at")),
         charging_since=_dt(d.get("charging_since")),
         energy_at_open=float(d.get("energy_at_open", 0.0)),
     )
@@ -122,6 +122,7 @@ def _estimate(d: dict[str, Any]) -> EstimateState:
         calib_soc=d.get("calib_soc"),
         calib_energy_kwh=d.get("calib_energy_kwh"),
         efficiency_samples=tuple(float(x) for x in d.get("efficiency_samples", [])),
+        last_charge_at=_dt(d.get("last_charge_at")),
     )
 
 
@@ -171,10 +172,15 @@ def _from_schema_1(data: dict[str, Any]) -> CoreState:
     source = "manual"
     if data.get("prev_soc") is not None and tele_at is not None and (soc_at is None or tele_at >= soc_at):
         soc, soc_at, source = data["prev_soc"], tele_at, "telemetry"
-    estimate = EstimateState(efficiency_samples=samples)
+    completed_at = _dt(data.get("charge_completed_at"))
+    estimate = EstimateState(efficiency_samples=samples, last_charge_at=completed_at)
     if soc is not None and soc_at is not None:
         estimate = EstimateState(
-            start_soc=float(soc), start_at=soc_at, start_source=source, efficiency_samples=samples
+            start_soc=float(soc),
+            start_at=soc_at,
+            start_source=source,
+            efficiency_samples=samples,
+            last_charge_at=completed_at,
         )
     return CoreState(
         estimate=estimate,
@@ -194,9 +200,14 @@ def from_dict(data: dict[str, Any] | None) -> CoreState:
         return CoreState()
     if data.get("schema") != SCHEMA:
         return _from_schema_1(data)
+    estimate = _estimate(data.get("estimate") or {})
+    if estimate.last_charge_at is None:
+        # Saved before last_charge_at existed: the last completed charge is
+        # the best stand-in for when current last flowed.
+        estimate = replace(estimate, last_charge_at=_dt(data.get("charge_completed_at")))
     return CoreState(
         window=_window(data.get("window") or {}),
-        estimate=_estimate(data.get("estimate") or {}),
+        estimate=estimate,
         plug=_plug(data.get("plug") or {}),
         last_tick_at=_dt(data.get("last_tick_at")),
         ha_started_at=_dt(data.get("ha_started_at")),
