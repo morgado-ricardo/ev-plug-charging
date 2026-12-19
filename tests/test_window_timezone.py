@@ -13,7 +13,7 @@ in Europe/Madrid it would be 00:40 the next day. The only symptom is that
 the charge does not start and `decision_reason` reads
 `outside_window_not_ours` at a time the user can see is inside the window.
 
-These tests pin both halves down: the contract `in_window` is written to,
+These tests pin both halves down: the contract `window.locate` is written to,
 and the rule that no module may reach for a UTC clock.
 """
 from __future__ import annotations
@@ -22,7 +22,11 @@ import re
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 
-from ev_plug_charging.logic import in_window
+from ev_plug_charging.window import locate
+
+
+def in_window(now, start, end):
+    return locate(now, start, end)[1]
 
 # Europe/Lisbon in September: WEST, UTC+1. The offset is the whole bug.
 LISBON = timezone(timedelta(hours=1))
@@ -56,7 +60,7 @@ def test_a_utc_now_delays_the_window_by_the_offset():
 def test_no_module_uses_a_utc_clock():
     """A structural guard, because the defect lives in the CALLER.
 
-    `in_window` is correct for whatever it is handed; the bug was that
+    `window.locate` is correct for whatever it is handed; the bug was that
     `coordinator.py` handed it `dt_util.utcnow()`. There is no pure-logic
     test that can catch that, and the entity states all look healthy when
     it is wrong -- so this asserts the property directly on the source.

@@ -59,8 +59,7 @@
           "charge_current_a": "Corrente de carga (A)",
           "poll_interval_seconds": "Intervalo de consulta (segundos)",
           "notify_targets": "Alvos de notificação",
-          "muted_events": "Eventos silenciados",
-          "rescue_refresh_enabled": "Permitir a única atualização de resgate por sessão"
+          "muted_events": "Eventos silenciados"
         }
       }
     }

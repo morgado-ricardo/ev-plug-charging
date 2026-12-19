@@ -780,7 +780,6 @@ async def test_options_flow_round_trips_notify_targets(hass, aioclient_mock):
         CONF_PLUG_POWER_SENSOR,
         CONF_PLUG_SWITCH,
         CONF_PSACC_URL,
-        CONF_RESCUE_REFRESH_ENABLED,
         CONF_SOURCE_TYPE,
         CONF_TEMP_LIMIT,
         CONF_VIN,
@@ -824,7 +823,6 @@ async def test_options_flow_round_trips_notify_targets(hass, aioclient_mock):
             "poll_interval_seconds": 120,
             CONF_NOTIFY_TARGETS: ["notify.phone_a", "notify.phone_b"],
             CONF_MUTED_EVENTS: [],
-            CONF_RESCUE_REFRESH_ENABLED: True,
         },
     )
     await hass.async_block_till_done()
@@ -1201,7 +1199,7 @@ async def test_no_telemetry_never_requests_a_refresh(hass, aioclient_mock):
         entry, _ = await _setup_no_telemetry_entry(hass)
         coordinator = hass.data[DOMAIN][entry.entry_id]
         inputs = coordinator._build_inputs(noon, False, False)  # noqa: SLF001
-    assert inputs.rescue_refresh_enabled is False
+    assert inputs.source_supports_refresh is False
     assert inputs.source_reports_live is False
 
 
@@ -1220,7 +1218,7 @@ async def test_set_soc_service_starts_the_charge_in_the_window(hass, aioclient_m
     with patch("homeassistant.util.dt.now", return_value=at):
         entry, _ = await _setup_no_telemetry_entry(hass)
         coordinator = hass.data[DOMAIN][entry.entry_id]
-        assert coordinator.last_decision.reason == "soc_untrustworthy"
+        assert coordinator.last_decision.reason == "waiting_for_soc"
 
         await hass.services.async_call(
             DOMAIN,
@@ -1276,14 +1274,16 @@ async def test_notification_answer_is_scoped_to_entry_and_window(
         EVENT_MOBILE_APP_NOTIFICATION_ACTION,
         SOC_ACTION_SET,
     )
-    from ev_plug_charging.logic import window_instance_id
+    from ev_plug_charging import window as window_mod
 
     at = _at_window_time()
     with patch("homeassistant.util.dt.now", return_value=at):
         entry, _ = await _setup_no_telemetry_entry(hass)
         coordinator = hass.data[DOMAIN][entry.entry_id]
         settings = coordinator.settings
-        wid = window_instance_id(at, settings.window_start, settings.window_end)
+        wid = window_mod.occurrence_id(
+            window_mod.locate(at, settings.window_start, settings.window_end)[0]
+        )
         action = "|".join(
             [
                 SOC_ACTION_SET,
@@ -1355,59 +1355,59 @@ async def test_charge_not_started_to_a_notify_entity_points_at_the_dashboard(has
     assert "Current SoC" in calls[0].data["message"]
 
 
-async def test_confirm_while_charging_is_recorded_at_the_charge_start(hass, aioclient_mock):
-    """PSACC unreachable at 23:30: Smart starts on the last reading. A "Yes"
-    tapped at 23:50 vouches for the value when charging began, so it is
-    recorded at charge_started_at, not at the tap."""
+async def test_answer_while_charging_rebases_the_estimate_at_the_charge_start(
+    hass, aioclient_mock
+):
+    """PSACC unreachable at 23:30: Smart starts on the estimate and asks. An
+    answer of "50" typed at 23:50 is about where the charge started from, so
+    it is dated at the charge start and the estimate rebuilds from there.
+    "Confirm" changes nothing: the estimate already is that value."""
     from datetime import timedelta
     from unittest.mock import patch
 
+    from ev_plug_charging import source as source_mod
+    from ev_plug_charging import window as window_mod
     from ev_plug_charging.const import (
         DOMAIN,
         EVENT_MOBILE_APP_NOTIFICATION_ACTION,
         SOC_ACTION_CONFIRM,
+        SOC_ACTION_SET,
     )
-    from ev_plug_charging.logic import window_instance_id
 
     at = _at_window_time()
-    with patch("homeassistant.util.dt.now", return_value=at):
-        entry, _ = await _setup_entry(hass, aioclient_mock)
+    with patch("homeassistant.util.dt.now", return_value=at - timedelta(hours=5)):
+        entry, _ = await _setup_entry(hass, aioclient_mock)  # last reading: 18:30
     coordinator = hass.data[DOMAIN][entry.entry_id]
-
-    # Source goes down; a charge is flowing (started on the last reading).
-    from ev_plug_charging import source as source_mod
-
-    from dataclasses import replace
-
-    # ...and its last reading is hours old, as it would be by then.
-    coordinator._telemetry = replace(  # noqa: SLF001
-        source_mod.unreachable_snapshot(at, coordinator._telemetry),  # noqa: SLF001
-        soc_changed_at=at - timedelta(hours=5),
-    )
+    coordinator._telemetry = source_mod.unreachable_snapshot(at, coordinator._telemetry)  # noqa: SLF001
     hass.states.async_set("switch.plug", "on")
     hass.states.async_set("sensor.plug_power", "1800")
     with patch("homeassistant.util.dt.now", return_value=at):
         await coordinator._async_evaluate_only()  # noqa: SLF001
-    started = coordinator._session_state.charge_started_at  # noqa: SLF001
+    started = coordinator.state.window.charge_started_at
     assert started == at
     assert coordinator.last_decision.reason == "below_target_unreachable"
 
     tapped = at + timedelta(minutes=20)
     settings = coordinator.settings
-    wid = window_instance_id(tapped, settings.window_start, settings.window_end)
+    wid = window_mod.occurrence_id(window_mod.locate(tapped, settings.window_start, settings.window_end)[0])
     with patch("homeassistant.util.dt.now", return_value=tapped):
         hass.bus.async_fire(
             EVENT_MOBILE_APP_NOTIFICATION_ACTION,
             {"action": f"{SOC_ACTION_CONFIRM}|{entry.entry_id}|{wid}"},
         )
         await hass.async_block_till_done()
+    assert coordinator.state.estimate.start_soc == 55.0  # unchanged: telemetry's last
+    assert coordinator.state.estimate.start_source == "telemetry"
 
-    state = coordinator._session_state  # noqa: SLF001
-    assert state.manual_soc == 55.0  # VEHICLE_INFO_RESPONSE's level
-    assert state.manual_soc_at == started
-    # Captured provisional from the 5-hour-old reading, then corrected by
-    # the answer -- to exactly 55, because the answer is dated at the start.
-    assert state.anchor.soc == 55 and state.anchor.corrected
+    with patch("homeassistant.util.dt.now", return_value=tapped):
+        hass.bus.async_fire(
+            EVENT_MOBILE_APP_NOTIFICATION_ACTION,
+            {"action": f"{SOC_ACTION_SET}|{entry.entry_id}|{wid}", "reply_text": "50"},
+        )
+        await hass.async_block_till_done()
+    es = coordinator.state.estimate
+    assert es.start_soc == 50.0
+    assert es.start_at == started
     assert coordinator.last_decision.soc_origin == "manual"
 
 
@@ -1431,8 +1431,8 @@ async def test_soc_confirm_requested_push_carries_the_question(hass):
     )
     assert len(calls) == 1
     payload = calls[0].data
-    assert payload["title"] == "EV charging from last reading"
-    assert payload["message"].startswith("Charging from the last reading, 50%")
+    assert payload["title"] == "EV charging from the estimate"
+    assert payload["message"].startswith("Charging from the estimate, 50%")
     assert payload["data"]["tag"] == SOC_PROMPT_TAG
     assert [a["title"] for a in payload["data"]["actions"]] == ["Yes, 50%", "Enter SoC"]
 

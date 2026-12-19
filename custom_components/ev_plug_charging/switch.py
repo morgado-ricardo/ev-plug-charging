@@ -1,12 +1,12 @@
 """Three switches:
 
 - `enabled` is the master. When off, the coordinator still polls, projects
-  and reports, but never actuates the plug (logic.reduce() step 2).
+  and reports, but never actuates the plug (core.step() step 2).
   Observation is explicitly what the disabled state still does.
 - `overheat_protection` gates the plug-temperature cutoff.
 - `daily_wakeup` is off by default, and only created at all when the
   configured source can actually be asked for a refresh
-  (source.supports_refresh) -- see logic._daily_wakeup_due.
+  (source.supports_refresh) -- see core.step().
 """
 from __future__ import annotations
 
@@ -78,8 +78,7 @@ class OverheatProtectionSwitch(_SettingSwitch):
 
 class DailyWakeupSwitch(_SettingSwitch):
     """Off by default (const.DEFAULT_DAILY_WAKEUP_ENABLED) -- a second,
-    independent 12V budget line the user opts into, separate from the
-    rescue refresh's own `rescue_refresh_enabled` option."""
+    12V budget line the user opts into: the only deliberate wakeup."""
 
     _attr_icon = "mdi:alarm"
     _attr_entity_category = EntityCategory.CONFIG

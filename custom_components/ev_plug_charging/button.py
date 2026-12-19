@@ -1,6 +1,6 @@
-"""refresh_source -- the manual equivalent of the automatic rescue wakeup,
-and reset_rate_learning -- clears the learned-rate samples after a
-capacity or vehicle change makes them wrong."""
+"""refresh_source -- asks the source to wake the car for a fresh reading,
+and reset_rate_learning -- forgets the calibrated charge efficiency after a
+capacity or vehicle change makes it wrong."""
 from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity
@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import EntityCategory
 
-from . import rate_model
+from . import core
 from .sources import SourceConnectionError, SourceResponseError
 from .const import DOMAIN
 from .coordinator import EvPlugChargingCoordinator
@@ -53,7 +53,4 @@ class ResetRateLearningButton(EvPlugChargingEntity, ButtonEntity):
         super().__init__(coordinator, entry, "reset_rate_learning", "Reset rate learning")
 
     async def async_press(self) -> None:
-        self.coordinator._session_state = rate_model.reset_samples(  # noqa: SLF001
-            self.coordinator._session_state  # noqa: SLF001
-        )
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_update_state(core.reset_learning)

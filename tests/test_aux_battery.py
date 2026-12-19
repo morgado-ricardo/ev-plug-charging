@@ -14,7 +14,7 @@ from ev_plug_charging.aux_battery import (
     record_resting_sample,
     rolling_mean,
 )
-from ev_plug_charging.models import SessionState
+from ev_plug_charging.models import CoreState
 
 T0 = datetime(2026, 9, 12, 6, 0, tzinfo=timezone.utc)
 
@@ -97,7 +97,7 @@ def test_health_band_thresholds():
 
 
 def test_resting_sample_only_recorded_while_at_rest():
-    state = SessionState()
+    state = CoreState()
     state, reading, _ = advance_aux_battery(state, dt(0), 60.0, at_rest=False)
     assert reading.resting is None
     assert state.aux_battery_samples == ()
@@ -108,14 +108,14 @@ def test_resting_sample_only_recorded_while_at_rest():
 
 
 def test_current_reading_always_reported_regardless_of_rest():
-    state = SessionState()
+    state = CoreState()
     _, reading, _ = advance_aux_battery(state, dt(0), 45.0, at_rest=False)
     assert reading.current == 45.0
     assert reading.resting is None
 
 
 def test_health_and_drift_computed_from_accumulated_samples():
-    state = SessionState()
+    state = CoreState()
     for day in range(7):
         state, reading, _ = advance_aux_battery(state, dt(day), 75.0, at_rest=True)
     assert reading.avg_7d == 75.0
@@ -123,7 +123,7 @@ def test_health_and_drift_computed_from_accumulated_samples():
 
 
 def test_critical_event_fires_once_on_a_resting_reading_below_30():
-    state = SessionState()
+    state = CoreState()
     state, reading, events = advance_aux_battery(state, dt(0), 25.0, at_rest=True)
     assert reading.resting == 25.0
     names = [e.name for e in events]
@@ -138,7 +138,7 @@ def test_critical_event_fires_once_on_a_resting_reading_below_30():
 
 
 def test_critical_event_clears_and_can_refire_after_recovering():
-    state = SessionState()
+    state = CoreState()
     state, _, _ = advance_aux_battery(state, dt(0), 20.0, at_rest=True)
     assert state.aux_battery_critical_notified is True
 
@@ -153,7 +153,7 @@ def test_critical_not_evaluated_while_charging_or_driving():
     """Deliberate simplification: while the DC-DC converter is actively
     feeding the 12V, "is it critical right now" isn't meaningful -- only a
     resting reading is trusted for the level check."""
-    state = SessionState()
+    state = CoreState()
     _, _, events = advance_aux_battery(state, dt(0), 20.0, at_rest=False)
     assert events == ()
 
@@ -161,7 +161,7 @@ def test_critical_not_evaluated_while_charging_or_driving():
 def test_low_event_requires_the_full_dwell_not_just_one_bad_reading():
     """A single day under 50% must not fire the low alert immediately --
     it needs to persist for AUX_BATTERY_LOW_DWELL_SECONDS (6h)."""
-    state = SessionState()
+    state = CoreState()
     state, reading, events = advance_aux_battery(state, dt(0), 40.0, at_rest=True)
     assert reading.avg_7d == 40.0  # genuinely low on the 7d average already
     assert "ev_plug_charging_aux_battery_low" not in [e.name for e in events]
@@ -177,7 +177,7 @@ def test_low_event_requires_the_full_dwell_not_just_one_bad_reading():
 
 
 def test_low_dwell_resets_if_the_average_recovers_before_the_dwell_completes():
-    state = SessionState()
+    state = CoreState()
     state, _, _ = advance_aux_battery(state, dt(0), 40.0, at_rest=True)
     # Recovers immediately -- the "since" timer must reset.
     state, _, _ = advance_aux_battery(state, dt(0) + timedelta(hours=1), 90.0, at_rest=True)
@@ -187,7 +187,7 @@ def test_low_dwell_resets_if_the_average_recovers_before_the_dwell_completes():
 def test_aux_battery_state_round_trips_through_the_store_codec():
     from ev_plug_charging.store import from_dict, to_dict
 
-    state = SessionState(
+    state = CoreState(
         aux_battery_samples=(("2026-09-01", 55.5), ("2026-09-02", 54.0)),
         aux_battery_low_since=dt(0),
         aux_battery_low_notified=True,

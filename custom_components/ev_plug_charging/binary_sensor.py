@@ -1,6 +1,6 @@
 """soc_stale, bypassed, charging_active, plug_delivering_power,
 overheating, in_charge_window (display only -- the actual gating calls
-logic.in_window() fresh at decision time, never this entity),
+window.locate() fresh at decision time, never this entity),
 source_reachable, and completion_notified (the readable face of the
 one-push-per-session latch)."""
 from __future__ import annotations
@@ -12,11 +12,11 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.util import dt as dt_util
 
-from . import logic as logic_mod
+from . import window as window_mod
 from .const import DOMAIN
 from .coordinator import EvPlugChargingCoordinator
 from .entity import EvPlugChargingEntity
-from .models import ChargeSource
+from .models import Result, ChargeSource
 
 
 async def async_setup_entry(
@@ -126,11 +126,11 @@ class OverheatingBinarySensor(_BaseBinarySensor):
     @property
     def is_on(self):
         s = self._state_obj
-        return s.overheat_latched if s else False
+        return s.plug.overheat_latched if s else False
 
 
 class InWindowBinarySensor(_BaseBinarySensor):
-    """DISPLAY ONLY. The actual gating always calls logic.in_window()
+    """DISPLAY ONLY. The actual gating always calls window.locate()
     fresh at decision time and never reads this entity: the clock tick and
     a window-boundary callback are separate code paths that can
     momentarily disagree about a boundary instant."""
@@ -143,7 +143,7 @@ class InWindowBinarySensor(_BaseBinarySensor):
     @property
     def is_on(self):
         settings = self.coordinator.settings
-        return logic_mod.in_window(dt_util.now(), settings.window_start, settings.window_end)
+        return window_mod.locate(dt_util.now(), settings.window_start, settings.window_end)[1]
 
 
 class SourceReachableBinarySensor(_BaseBinarySensor):
@@ -161,10 +161,9 @@ class SourceReachableBinarySensor(_BaseBinarySensor):
 
 
 class CompletionNotifiedBinarySensor(_BaseBinarySensor):
-    """The readable face of the one-push-per-session completion latch, so
-    an external automation can see whether a notification has already gone
-    out. Read-only; the mark_completion_notified service is how it gets
-    SET from outside."""
+    """On once tonight's window occurrence is done (target reached, the car
+    finished, the charge stalled, or the window closed). Read-only; the
+    mark_completion_notified service is how it gets SET from outside."""
 
     _attr_icon = "mdi:check-circle-outline"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -175,7 +174,7 @@ class CompletionNotifiedBinarySensor(_BaseBinarySensor):
     @property
     def is_on(self):
         s = self._state_obj
-        return s.complete_notified if s else False
+        return s.window.result is Result.DONE if s else False
 
 
 class AuxBatteryLowBinarySensor(_BaseBinarySensor):

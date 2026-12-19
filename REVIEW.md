@@ -22,15 +22,15 @@ looking for it — every one of them has either already shipped as a bug
 or is a tested property.
 
 Layering — the pure core must stay pure:
-- models.py, logic.py, session.py, rate_model.py, source.py, store.py and
-  aux_battery.py must import NOTHING from `homeassistant` and nothing
+- models.py, core.py, window.py, estimate.py, plug.py, source.py, store.py,
+  prompt.py and aux_battery.py must import NOTHING from `homeassistant` and nothing
   third-party. This is a tested property, not a style preference: it is
   what lets the decision core be tested with Home Assistant absent.
 - sources/psacc.py and __init__.py defer their HA/aiohttp imports into
   function bodies deliberately. Flag any "tidying" that hoists one of
   those to module scope.
 - coordinator.py is a funnel, not a brain. Decisions belong in
-  logic.reduce(). Flag decision logic appearing in a platform module or
+  core.step(). Flag decision logic appearing in a platform module or
   growing in the coordinator.
 
 Correctness rules that fail SILENTLY when broken — no error, no warning,
@@ -42,28 +42,28 @@ and every entity still looks healthy:
   `utcnow()`.
 - Never gate an actuation on a `now()`-derived display sensor.
   `binary_sensor.*_in_charge_window` is display-only; the decision
-  re-derives the window fresh inside reduce().
+  re-derives the window fresh inside step().
 - A routine telemetry read must never be able to wake the vehicle. For
   PSACC that means `?from_cache=1` is never dropped from a poll.
-- The deliberate wakeup is spent at most once per session. Flag a second
-  code path that can also spend it.
-- The learned charge rate may only push the stop LATER, never earlier:
-  `effective_rate = max(learned, seed)`. A fast-biased rate stops a
+- The only deliberate wakeup is the opt-in daily one. Flag any new code
+  path that wakes the car.
+- Efficiency calibration may only make the estimate slower than the
+  prior allows, never faster: `working_efficiency` is capped at
+  prior × EFFICIENCY_MAX_GAIN. A fast-biased estimate stops a
   charge short of target, which is the one user-visible failure this
   project cares most about.
 - Fail closed, never fail silent: a missing or untrustworthy reading must
   never read as "good enough to stop on", but the user must always be
   told why nothing happened.
-- `projected_soc` collapses back to the last real reading when charging
-  stops, and that reading is hours old by construction. Flag anything
-  that could turn the plug back on immediately after the integration
-  itself stopped it — that oscillates every tick until a fresh reading
-  lands.
+- The estimate never moves backwards without a newer reading, and a done
+  occurrence stays done until the next one opens. Flag anything that
+  could turn the plug back on immediately after the integration itself
+  stopped it — that oscillates every tick.
 - New config keys need a CONFIG_VERSION bump and an async_migrate_entry
   arm, not a `.get(key, default)` papering over existing entries.
 
 Tests:
-- tests/test_scenarios.py (R1-R17) is the acceptance gate. Each scenario
+- tests/test_features.py (R1-R18) is the acceptance gate. It needs tier 2. Each scenario
   is a real failure that happened once on a real car. Flag ANY edit to a
   scenario made in order to let a change pass; that is never acceptable,
   and a scenario believed wrong is a conversation, not a diff.
@@ -83,7 +83,7 @@ Conventions:
 - This repository is public and self-contained. Flag any reference to a
   file, document or section a reader here cannot open — a path into
   another repository, a "plan section N", a bare design-decision ID like
-  D4 or FR-S2. R1-R17 are fine: they resolve to real tests here.
+  D4 or FR-S2. R1-R18 are fine: they resolve to real tests here.
 
 Prefer concise, actionable comments. Skip stylistic nits that `ruff`
 already enforces — it runs on every PR.

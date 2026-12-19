@@ -11,14 +11,23 @@ The problem is not "turn a switch on at 22:00 and off at 80%". It is that
 vehicle APIs wake the car to answer, draining its 12 V battery, so readings
 land rarely and unpredictably.
 
-So you cannot poll until the target is reached. You have to **project**
-where the state of charge will be at a given moment, and keep projecting
-*correctly* through hours of silence.
+So you cannot poll until the target is reached. You have to **estimate**
+the state of charge, and keep estimating *correctly* through hours of
+silence. The estimate is built from what this integration can always
+measure itself — the energy through OUR plug — starting from the last
+trusted reading: `start_soc + energy since then × efficiency / capacity`.
+Live telemetry, when it arrives, only moves the starting point.
 
-Every piece of this codebase that looks more complicated than it "should"
-be — the anchor/correction dance in `session.py`, the dual
-reading/session projection in `logic.py`, the one-directional rate model —
-exists to serve that one property.
+The decision core is three small machines, each owning one question, and
+a `step()` that composes them:
+
+- **window** (`window.py`) — which occurrence of the window are we in, and
+  what happened in it (pending / charging / done, and why). One result per
+  occurrence, held until the next one opens.
+- **estimate** (`estimate.py`) — where is the battery now: a starting
+  reading plus metered energy since; rebased by every newer reading.
+- **plug** (`plug.py`) — what is the switch doing, did *we* cause its last
+  change or did a person, and is a stall power cycle in progress.
 
 ## The asymmetry behind every default
 
@@ -33,30 +42,32 @@ existing code picks. It is not arbitrary.
 
 | Path | Owns | HA/third-party imports |
 |---|---|---|
-| `custom_components/ev_plug_charging/models.py` | Frozen dataclasses: `SessionState`, `Inputs`, `Decision`, `TelemetrySnapshot`, etc. | None |
-| `custom_components/ev_plug_charging/logic.py` | The reducer: `reduce(prev_state, inputs) -> (new_state, Decision)`. The decision core. | None |
-| `custom_components/ev_plug_charging/session.py` | New-session detection and the matched-pair anchor capture/correction. | None |
-| `custom_components/ev_plug_charging/rate_model.py` | The learned minutes-per-percent rate, one-directionally safe. | None |
+| `custom_components/ev_plug_charging/models.py` | Frozen dataclasses: `CoreState` (= `WindowState` + `EstimateState` + `PlugState` + a few counters), `Inputs`, `Decision`, `Reading`. | None |
+| `custom_components/ev_plug_charging/core.py` | `step(state, inputs) -> (state, Decision)`: the priority ladder, the stall supervisor, notifications. The decision core. | None |
+| `custom_components/ev_plug_charging/window.py` | Locating the window occurrence (`locate`, edges authoritative) and its lifecycle (`advance`, `mark_done`). | None |
+| `custom_components/ev_plug_charging/estimate.py` | Energy accounting, readings, the estimate itself, and bounded efficiency calibration. | None |
+| `custom_components/ev_plug_charging/plug.py` | Tri-state observation, ours-vs-a-person attribution, command de-duplication. | None |
 | `custom_components/ev_plug_charging/source.py` | `TelemetrySnapshot`, and the shared freshness clock (`derive_freshness`) every source delegates to. | None |
 | `custom_components/ev_plug_charging/store.py` | Persisted state across restarts (`Store`-backed, but the shape itself is plain data). | None |
 | `custom_components/ev_plug_charging/aux_battery.py` | The 12 V resting-sample ring buffer and health bands. | None |
 | `custom_components/ev_plug_charging/prompt.py` | The confirm-start-SoC question as plain data (`soc_prompt`) and the parsing of its answer (`parse_soc_action`, `parse_soc_reply`). | None |
 | `custom_components/ev_plug_charging/sources/` | `TelemetrySource` ABC (`base.py`), the registry (`__init__.py`), each concrete source (`psacc.py`, `manual.py` -- no telemetry at all). | Deferred |
-| `custom_components/ev_plug_charging/coordinator.py` | `DataUpdateCoordinator` subclass: gathers inputs, calls `reduce()` once per tick, actuates, persists, dispatches. A funnel — not where decisions are made. | Yes |
+| `custom_components/ev_plug_charging/coordinator.py` | `DataUpdateCoordinator` subclass: fetches, then reads the clock, gathers inputs, calls `step()` once per tick under a lock, actuates, persists, dispatches. A funnel — not where decisions are made. | Yes |
 | `custom_components/ev_plug_charging/config_flow.py` | Setup wizard (source → source settings → plug → advanced) and options flow. | Yes |
 | `custom_components/ev_plug_charging/{sensor,binary_sensor,switch,number,select,time,button}.py` | Entity platforms. Thin: format `Decision`/coordinator state for display, or push a setting via `request_settings_update()`. | Yes |
 | `custom_components/ev_plug_charging/{notify,repairs,diagnostics,services}.py` | Event dispatch, Repairs, the diagnostics download, the services. | Yes |
 | `custom_components/ev_plug_charging/logbook.py` | Describes `EVENT_PLUG_COMMANDED` for Home Assistant's logbook -- an integration platform, discovered via `manifest.json`'s `after_dependencies`, not an entity platform. | Yes |
 | `custom_components/ev_plug_charging/__init__.py` | `async_setup_entry`, `async_migrate_entry`, platform wiring. | Deferred |
-| `tests/test_scenarios.py` | R1–R17: the regression acceptance gate. | None |
-| `tests/test_window_invariant.py` | The in-window "plug is on unless a named reason holds" rule, over an exhaustive grid. | None |
+| `tests/test_features.py` (+ `feature_harness.py`) | R1–R18: whole nights against real Home Assistant, a simulated car, plug and PSACC. The acceptance gate. | Yes |
+| `tests/test_step.py` | `core.step()`: the window invariant over a grid, the stall supervisor, completion and close. | None |
+| `tests/test_machines.py` | The three machines and the store codec, each on its own. | None |
 | `tests/test_requirements.py` | Index from every core requirement to the test that pins it, plus the tests for ones that had none. | None |
 | `tests/test_*.py` (most others) | Unit tests for the pure core. | None |
 | `tests/test_integration_setup.py` | Config flow, coordinator, entity platforms against real Home Assistant. | Yes |
 | `tests/test_dashboard_examples.py` | Parses `dashboard*.yaml` and the platform modules; fails if a dashboard entity ID doesn't match an entity this integration actually creates. | None |
 
 **"None" above is a tested property, not a description.** `models.py`,
-`logic.py`, `session.py`, `rate_model.py`, `source.py`, `store.py`,
+`core.py`, `window.py`, `estimate.py`, `plug.py`, `source.py`, `store.py`,
 `aux_battery.py` and `prompt.py` must import nothing from `homeassistant` and nothing
 third-party. That is what lets the decision core be unit-tested with Home
 Assistant not even installed. `sources/psacc.py` and `__init__.py` need
@@ -69,81 +80,83 @@ HA/`aiohttp` types but defer those imports into function bodies (with
   import up to module scope.
 - **A routine read must never be able to wake the vehicle.** For PSACC that
   means `?from_cache=1` is never dropped from a poll.
-- **The deliberate wakeup is spent at most once per session**, and only when
-  every gate passes: the feed silent past a multiple of the expected
-  reporting gap, a session actually in progress, and the source reachable.
-  Don't add a second path that can also spend it.
-- **Fail closed, but never fail silent.** A missing reading must never be
-  treated as good enough to start or stop on — but the user must always be
-  told why nothing happened. An *unreachable* source's last reading is
-  different: it is a real reading, carried forward, just unconfirmed. Smart
-  starts on it at window open and asks (`soc_confirm_requested`), and the
-  R16 projection from it stops the charge at target if nobody answers.
-  Waiting for an answer instead costs the whole night when nobody is awake
-  to give one; leaving a running charge unprojected let a manual plug-on
-  run to 97% against 80% (R16). The one guard: a reading older than the
-  last completed charge is known to be too low, so that case still asks
-  before starting.
-- **A state of charge a person supplies is a reading, and it is spent.**
-  `logic.effective_reading` trusts it (the person is the source) while it
-  is newer than telemetry's own reading and was given after the last
-  completed charge -- one answer starts one charge, never two. "Yes,
-  still X%" is dated when the question was asked (the charge may have run
-  on X for an hour by the tap); a typed value is dated now. Decisions
-  run on the effective reading; `_finalize` records the RAW telemetry,
-  because `prev_soc` seeds the freshness clock after a restart and a
-  manual value there would make the next unchanged cached reading look
-  fresh and override the answer.
+- **The only deliberate wakeup is the opt-in daily one**, at most once a
+  day. The mid-charge rescue wakeup is gone: the estimate is driven by
+  measured energy, so a silent feed no longer leaves the charge blind.
+- **Fail closed, but never fail silent.** With no estimate at all (never a
+  reading), Smart does not start — and pushes once the grace expires (R6).
+  With an *unreachable* source, the estimate carried over from the last
+  charge is a real starting point, just unconfirmed: Smart starts on it
+  and says so once (`soc_confirm_requested`), and the same estimate stops
+  the charge at target if nobody answers (R16). Waiting for an answer
+  costs the whole night when nobody is awake to give one.
+- **Every newer trusted reading rebases the estimate; nothing else moves
+  it backwards.** Telemetry and a person's answer are both readings; the
+  newer one wins, and a person wins a tie. "Set to X%" while charging is
+  dated at the charge start (`prompt.confirm_reading_at`). A cached reading
+  that didn't change is not newer and never moves anything (R8).
+- **Time never runs backwards.** The coordinator reads the clock *after*
+  the fetch, under a lock, and `step()` clamps `now` to the last tick: a
+  slow poll dated before the window close must never be evaluated as if it
+  were still inside it (R18).
+- **Unknown is not off.** After a restart the plug's switch reads
+  `unavailable` for a few seconds. `plug.observe` never makes an edge from
+  UNKNOWN, so a restart is never mistaken for a person switching the plug
+  off and on (R18 — this happened: a latched manual-off and a reset
+  session).
 - **Never gate an actuation on a `now()`-derived display sensor.** Two code
   paths computing "are we in the window" independently (the tick vs. a
-  boundary callback) can momentarily disagree. `reduce()` always re-derives
-  the window fresh from timestamps.
+  boundary callback) can momentarily disagree. `step()` always re-derives
+  the window from timestamps, with the boundary callbacks authoritative.
 - **OUR plug's power draw is the sole authority on `charging_active`** --
   never the car's own reported status alone. The car's status is real
   evidence for `charge_source`/bypass detection and for notifications, but
   a cached "charging" with nothing plugged into our socket must never
-  start a session, advance the projection, or complete one on its own
+  start a charge, advance the estimate, or complete one on its own
   (R15: this happened -- a stale API status turned an empty charge window
   into a false "charge complete" five minutes after it opened).
-- **The learned rate may only push the stop later, never earlier:**
-  `effective_rate = max(learned, seed)`. An unclamped fast-biased rate stops
-  a charge short of what was asked. This has happened — a session stopped 26
-  points short of target — and the clamp is why it can't again.
-- **Efficiency self-calibration may only push the stop later than the
-  as-configured setup by more than `EFFICIENCY_MAX_GAIN` (1.20), never
-  earlier:** `seed_rate_calibrated()` enforces this structurally, the same
-  way `effective_rate` enforces its own bound. `session_energy_kwh` is no
-  longer "metering only" — at session-completion time, under
-  `accept_session()`'s gates, it contributes one bounded sample toward the
-  working efficiency (`rate_model.record_efficiency_sample`) — but it still
-  never feeds a live actuation decision directly.
+- **Calibration may only make the estimate slower, never faster than the
+  prior allows:** `estimate.working_efficiency` is the median of the last
+  samples × 0.95, capped at the configured efficiency × `EFFICIENCY_MAX_GAIN`
+  (1.20). A fast-biased estimate stops a charge short of what was asked —
+  this has happened, 26 points short — and the cap is why it can't again.
+  A sample is one pair of telemetry readings at least
+  `EFFICIENCY_MIN_SOC_GAIN` points and 1 kWh apart in the same occurrence,
+  recorded once.
+- **A car that stops drawing mid-charge is power-cycled, then left
+  alone.** After `STALL_FIRST_SECONDS` without current, the plug goes off
+  for `STALL_OFF_SECONDS` and back on; once more after
+  `STALL_RETRY_SECONDS`; then the occurrence is done(`stalled`), the plug
+  goes off, and the user is told once (R18). A car that never drew at all
+  is not a stall: it is reported (`evse_no_power`), never cycled (R10).
 - **Inside the window the plug is on, unless a named reason holds:** the
   master switch is off, the plug is overheating, a person switched it off
-  during this window, or (Smart) the battery is at target, a charge
-  already completed in THIS window occurrence, or there is no usable
-  reading. A plug left off for any other reason means no charge is
+  during this occurrence, this occurrence is done (target, the car
+  finished, or it stalled), the off phase of a stall power cycle, the
+  switch's state is unknown, or (Smart) the estimate is at target or
+  there is none at all. A plug left off for any other reason means no charge is
   possible at all, and nothing tells the user. This has happened: a
   completion at the 08:00 window close was counted against the window
   opening at 22:00 the same day, and Smart sat the whole night with the
-  plug off (R17). `tests/test_window_invariant.py` checks the rule over
-  an exhaustive grid; a new in-window "off" reason is a design
-  conversation, not a diff to that test's list.
+  plug off (R17). `tests/test_step.py` checks the rule over a grid; a new
+  in-window "off" reason is a design conversation, not a diff to that
+  test's list.
 - **The user can always see why.** `Decision.status`
-  (`logic.charging_status()`, shown as `sensor.*_charging_status`) puts
+  (`core.charging_status()`, shown as `sensor.*_charging_status`) puts
   the reason and what the plug is physically doing into words. A new
-  `reason` needs a status that says something specific;
-  `tests/test_charging_status.py` fails if one falls through to `idle`.
-- **`tests/test_scenarios.py` (R1–R17) is the acceptance gate** for any
-  change to `logic.py`, `session.py` or `rate_model.py`. Every scenario in
-  it is a real failure that already happened once. A scenario is never
-  edited to make a change pass; if one is genuinely wrong, that's a
-  conversation, not a diff.
+  `reason` needs a status that says something specific.
+- **`tests/test_features.py` (R1–R18) is the acceptance gate** for any
+  change to the core or the coordinator. Each scenario runs a whole night
+  through real Home Assistant — restarts, slow polls and a dead cloud
+  included. Every one is a real failure that already happened once. A
+  scenario is never edited to make a change pass; if one is genuinely
+  wrong, that's a conversation, not a diff.
 
 ## House style
 
 Docstrings and comments explain *why*, not just *what*, and name the
 regression scenario they encode when one exists (`R6`, `R11` — these resolve
-to real tests in `tests/test_scenarios.py`). That habit is what keeps the
+to real tests in `tests/test_features.py`). That habit is what keeps the
 rationale attached to the code.
 
 Cite only things that exist in this repository. A reference to a file,
@@ -154,8 +167,8 @@ isn't here.
 
 ## Where to go next
 
-- **`.agents/skills/architecture/SKILL.md`** — before changing `logic.py`,
-  `session.py`, `rate_model.py` or the coordinator.
+- **`.agents/skills/architecture/SKILL.md`** — before changing `core.py`,
+  one of the machines, or the coordinator.
 - **`.agents/skills/testing/SKILL.md`** — before adding or changing a test,
   or before claiming a change is verified.
 - **`.agents/skills/adding-a-telemetry-source/SKILL.md`** — before adding a

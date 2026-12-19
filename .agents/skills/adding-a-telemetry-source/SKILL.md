@@ -18,7 +18,7 @@ description: Load before adding support for a new vehicle/telemetry provider. Ex
 
 ## What must NOT change
 
-`logic.py`, `session.py`, `rate_model.py`, `coordinator.py`, and every
+`core.py`, `window.py`, `estimate.py`, `plug.py`, `coordinator.py`, and every
 entity platform. If adding a source seems to require touching one of these,
 the normalisation belongs in the adapter instead — everything above the
 source layer works off a *normalised* `TelemetrySnapshot`
@@ -34,11 +34,11 @@ automatically inherits that check.
 - `source_type: str` — the registry key, and the value stored in config
   entries. Never renamed once shipped (it's persisted data).
 - `supports_refresh: bool` — `False` by default. If your source has no way
-  to request a fresh reading on demand, leave it `False`; the rescue-wakeup
-  gate then quietly never fires for this source rather than erroring.
+  to request a fresh reading on demand, leave it `False`; the opt-in daily
+  wakeup then quietly never fires for this source rather than erroring.
 - `reports_live: bool` — `True` by default. `False` only for a source that
   never reports state of charge on its own (`sources/manual.py`, "No
-  telemetry"): the coordinator then tells `reduce()`
+  telemetry"): the coordinator then tells `core.step()`
   (`Inputs.source_reports_live`) so Smart's "charge started" push comes
   from plug power instead of the car's status, and the platforms skip the
   entities that only describe a live feed. Like `supports_aux_battery`,
@@ -93,8 +93,8 @@ nothing (`sources/psacc.py`'s module docstring explains this at length).
 Most vehicle APIs conflate the two — a plain "give me current status" call
 *is* a live poll and *does* wake the car. If your source works that way,
 **the poll interval becomes the primary lever for protecting the 12 V
-battery**, not the rescue-refresh gate (which only bounds the one
-*deliberate* extra wakeup on top of routine polling). Document which
+battery**, not the opt-in daily wakeup (the only *deliberate* extra
+wakeup on top of routine polling). Document which
 behaviour your source has in its module docstring, the way `psacc.py` does.
 
 ## A minimal skeleton

@@ -1,6 +1,6 @@
 ---
 name: testing
-description: Load before adding or changing any test, or before claiming a change is verified. Explains the two test tiers, why a green plain pytest run does not prove the HA-facing layer works, the R1-R17 acceptance gate, and the environment recipe for the real-HA suite.
+description: Load before adding or changing any test, or before claiming a change is verified. Explains the two test tiers, why a green plain pytest run does not prove the HA-facing layer works, the R1-R18 acceptance gate, and the environment recipe for the real-HA suite.
 ---
 
 # Testing
@@ -8,13 +8,13 @@ description: Load before adding or changing any test, or before claiming a chang
 ## Two tiers, and what each proves
 
 **Tier 1 — plain `pytest`, no Home Assistant installed, no `aiohttp`.**
-Covers everything in the pure core: `logic.py`, `session.py`,
-`rate_model.py`, `models.py`, `store.py`, `source.py`, plus the
-source-specific parsing in `sources/psacc.py`. This is most of the test
-suite (`tests/test_scenarios.py`, `test_session.py`, `test_rate_model.py`,
-`test_logic_*.py`, `test_source_*.py`, `test_dashboard_examples.py`).
+Covers everything in the pure core: `core.py`, `window.py`,
+`estimate.py`, `plug.py`, `models.py`, `store.py`, `source.py`, plus the
+source-specific parsing in `sources/psacc.py` (`test_step.py`,
+`test_machines.py`, `test_requirements.py`, `test_source_*.py`,
+`test_dashboard_examples.py`, …).
 
-**Tier 2 — `tests/test_integration_setup.py`, using
+**Tier 2 — `tests/test_features.py` and `tests/test_integration_setup.py`, using
 [`pytest-homeassistant-custom-component`](https://github.com/MatthewFlamm/pytest-homeassistant-custom-component)**,
 a real (if lightweight) Home Assistant instance. Covers the config flow, the
 coordinator's HA-facing behaviour, and every entity platform actually being
@@ -38,12 +38,18 @@ tests passed" is not informative on its own if tier 2 was skipped — say
 "101 passed, tier 2 (N tests) ran / tier 2 skipped (dependency not
 installed)" explicitly.
 
-## R1–R17 is the acceptance gate, not an ordinary regression suite
+## R1–R18 is the acceptance gate, not an ordinary regression suite
 
-`tests/test_scenarios.py` holds the R1–R17 scenarios, each one a real failure
-that happened once on a real car.
-Any change to `logic.py`, `session.py`, or `rate_model.py` must leave every
-one of R1–R17 passing. **Never edit a scenario to make a change pass** — a
+`tests/test_features.py` holds the R1–R18 scenarios, each one a real failure
+that happened once on a real car. They run whole nights through real Home
+Assistant (tier 2): `tests/feature_harness.py` provides a simulated car
+(SoC, efficiency, whether it accepts current, whether a power cycle revives
+it), a fake plug (switch, power, energy, temperature entities), a fake
+PSACC (live / frozen / down / slow), a frozen clock driven with `freezer`,
+and HA restarts that keep the store. Because they need tier 2, **a run
+without it has not checked the acceptance gate at all** — say so.
+Any change to the core or the coordinator must leave every one of R1–R18
+passing. **Never edit a scenario to make a change pass** — a
 scenario failing after a change means the change regressed real behaviour;
 if a scenario is genuinely believed wrong, that is a design conversation to
 have explicitly, not a quiet edit buried in an unrelated diff.
@@ -122,9 +128,9 @@ someone actually tries to run tier 1 without HA installed.
 
 ## The invariant and the requirements index
 
-`tests/test_window_invariant.py` drives `reduce()` over an exhaustive grid
-(window shapes, clock positions, plug states, readings, prior completions,
-ownership, human overrides) and fails on any in-window state that leaves
+`tests/test_step.py` drives `core.step()` over a grid (window shapes,
+clock positions and edges, modes, estimates, plug states including
+UNKNOWN, prior occurrence results, a person's override) and fails on any in-window state that leaves
 the plug off for a reason not on its short, named list. Where R17 pins the
 one road that left a plug off all night, this pins every road. If a change
 legitimately adds a new in-window "off" reason, that is a design

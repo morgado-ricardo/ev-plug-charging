@@ -1,189 +1,114 @@
 ---
 name: architecture
-description: Load before changing logic.py, session.py, rate_model.py, the coordinator, or anything that spans layers. Explains the layer boundaries, the reducer contract, why reduce()'s priority ladder is ordered the way it is, and the invariants a diff must not regress.
+description: Load before changing core.py, window.py, estimate.py, plug.py, the coordinator, or anything that spans layers. Explains the layer boundaries, the three machines and what each owns, why step()'s priority ladder is ordered the way it is, and the invariants a diff must not regress.
 ---
 
 # Architecture
 
-## The four layers, one-way dependency
+## Layers
 
 ```
-pure core  →  source adapters  →  coordinator  →  entity platforms
-(logic.py,     (sources/*.py)      (coordinator.py)  (sensor.py, switch.py, …)
- session.py,
- rate_model.py,
- models.py,
- store.py,
- source.py)
+ pure core                  sources                coordinator         entity platforms
+ (models, core, window,     (sources/*.py)         (coordinator.py)    (sensor.py, switch.py, …)
+  estimate, plug, store,
+  source, prompt)
 ```
 
-Nothing points back up. The pure core doesn't know a coordinator exists;
-sources don't know entities exist. See `AGENTS.md`'s repository map for which
-files are in which layer and the zero-import property that enforces it.
+Dependencies point one way: platforms read the coordinator; the coordinator
+calls sources and the core; the core imports only the standard library and
+itself (`tests/test_requirements.py` checks that statically).
 
-## The reducer contract
+## The contract: `step(state, inputs) -> (state, Decision)`
 
-`logic.py:1-17`'s module docstring states it precisely:
+`core.step()` is **pure and total**: same state and inputs in, same output,
+no clock, no I/O, never raises on a reachable input. `CoreState` is the
+whole memory of the integration; `Inputs` is a snapshot of the world at one
+tick; `Decision` is what to do (plug action, events, the reason in words).
 
-    new_state, decision = reduce(prev_state, inputs)
+`CoreState` is three machines plus a few counters:
 
-`reduce()` (`logic.py:204`) is **pure and total**: same `prev` and `inp` in,
-same `(new_state, Decision)` out, no I/O, no clock of its own — `inp.now` is
-an input, not `datetime.now()`. Every behaviour is implemented as
-**arithmetic over timestamps**, never as an edge-triggered callback. The reason: an edge-triggered callback only fires once, at the
-instant of the edge — if the coordinator tick that would have seen it gets
-missed (a restart, a slow poll), the edge is gone forever. Timestamp
-arithmetic can be re-evaluated on every tick and gets the same answer
-regardless of which tick it runs on. This is what R1, R4 and R8 (a restart
-losing state) actually test.
+| Machine | Module | Owns | Survives |
+|---|---|---|---|
+| `WindowState` | `window.py` | Which occurrence we're in (by its open datetime), its result (PENDING → CHARGING → DONE with a reason), a person's override (OFF/ON), and one-per-occurrence notification latches. | Until the next occurrence opens. |
+| `EstimateState` | `estimate.py` | The starting reading (SoC, time, source), a monotonic energy accumulator from our plug's meter, a short (time, energy) trail, calibration samples. | Across nights. Only a newer reading rebases it. |
+| `PlugState` | `plug.py` | Observed state (ON/OFF/UNKNOWN), our last command and when, whether we own the current state, the stall stage, the overheat latch. | Restored with `observed=UNKNOWN`. |
 
-`SessionState` (`models.py`) is everything that must survive a restart —
-ownership, anchors, one-shot latches. `Inputs` is a snapshot of the world
-right now, built fresh by the coordinator each tick.
+Each machine has small, separately tested functions (`tests/test_machines.py`).
+`step()` composes them; it is the only place that knows about all three.
 
-## Why the priority ladder in `reduce()` is ordered by safety, not readability
+### Why one result per occurrence
 
-`reduce()` checks conditions in this order (`logic.py:390-580` roughly);
-each rung exists because a different rung being checked first caused a real
-incident:
+The old design inferred "done" from timestamps and latches that each had
+their own lifetime, and they drifted apart (R17: an 08:00 completion
+blocked the 22:00 window). Now the occurrence is an explicit value. A new
+open datetime resets the result; nothing else does. A restart, a slow poll,
+or a re-read settings value that computes the *same* occurrence keeps it —
+which is why the coordinator restores the window settings from the store
+before its first refresh.
 
-1. **Overheat, latched** (`logic.py:394`) — always wins, forces the plug off,
-   and stays latched until a hysteresis band clears it (`OVERHEAT_HYSTERESIS_C`,
-   `const.py`), so it can't chatter on/off right at the threshold.
-2. **Not enabled** (`logic.py:422`) — observes and reports but never
-   actuates. Disabling the integration must not stop it from telling you
-   what it sees.
-3. **Emergency low SoC** (`logic.py:437`) — Smart mode only, ignores the
-   window entirely. A near-empty battery is worse than charging outside the
-   configured hours.
-4. **In window** (`logic.py:464` onward) — and *inside* this branch, the
-   untrustworthy-SoC check (`logic.py:490`, `reason = "soc_untrustworthy"`)
-   is tested **before** the target comparison. This order is load-bearing:
-   the fail-closed default makes a missing/untrustworthy SoC read as 100 to
-   the projection math (see `session.py:55`'s `anchor_soc = ... else 100.0`
-   comment). If the target check ran first, a missing reading would look
-   like "at or above target" and fire a false completion — that is exactly
-   what R6 is a regression test for. Untrustworthy-SoC must be ruled out
-   before target is ever compared.
-   The one target comparison allowed while the SoC is untrustworthy is
-   R16's: a charge already flowing on our plug, with a real (if old)
-   reading, projected from that reading and stopped at target
-   (`target_reached_unreachable`). It needs `inp.soc` to be present, so
-   the fail-closed 100 is never what it compares against. Below target,
-   the same untrustworthy-but-present reading also STARTS a Smart charge
-   (`below_target_unreachable`, plus a `soc_confirm_requested` push) --
-   unless it predates the last completed charge, which makes it known-low;
-   then it asks first, as with no reading at all.
-5. **Outside window** (`logic.py:536` onward) — restart-reconcile, then
-   window-close, then "we turned it on so we turn it off", then leave
-   alone. A restart with an `UNKNOWN` owner and the plug already on must
-   resolve to OFF rather than silently continuing to own a charge it can't
-   verify started under this integration's control (R1).
+### Why the estimate is energy-driven
 
-**Manual-off detection runs at the very top of the tick** (before the window
-decision, in the "session bookkeeping" block starting `logic.py:238`), not
-after. A human physically or via the UI turning the plug off must not be
-turned back on by the same `reduce()` call that observes the new state — a
-same-tick ordering bug here was a real regression once.
+The car's SoC arrives rarely, late, or not at all (in R18 a revoked
+cloud token took PSACC offline for a whole night). Our plug's energy meter never is. So
+the estimate is `start_soc + (energy − energy at the start) × efficiency /
+capacity × 100`, and readings only move `start_*`. A reading is matched to
+the energy *at its own timestamp* via the trail, so a reading that arrives
+30 minutes late is not credited with 30 minutes of charge it already
+includes.
 
-## The effective reading
+## The priority ladder in `step()`, ordered by safety
 
-`reduce()` decides from `logic.effective_reading(state, inp)`, not from
-`inp.soc` directly: a state of charge a person supplied
-(`SessionState.manual_soc`) outranks telemetry while it is newer than
-telemetry's own reading and was given after the last completed charge.
-It is trusted regardless of `source_reachable` -- the person is the source
--- and a newly supplied value counts as a `fresh_reading_edge`, so an answer
-mid-charge corrects a provisional anchor through the normal one-shot path.
-That correction back-solves from when a manual reading was TRUE
-(`advance_session(reading_at=...)`), not from now: "Yes, still 50%"
-tapped an hour into a charge is dated at the charge start
-(`prompt.confirm_reading_at`), so the anchor stays exactly 50.
+1. **Overheat** — latched only while the plug is on and drawing; unlatches
+   5 °C under the limit. Forces the plug off and the master switch off.
+   Always wins, even when disabled.
+2. **Not enabled** — observes and reports, never actuates.
+3. **Emergency low SoC** (Smart only) — charge now, unless a person said
+   off for this occurrence.
+4. **In window** — person override, then DONE, then the stall cycle's off
+   phase, then Timed (always on), then Smart: no estimate → wait and push
+   once after the grace; at target → done; else on (saying so once if the
+   source is unreachable). After that, the stall supervisor watches the
+   current.
+5. **Out of window** — on closing, a not-done occurrence that drew power
+   becomes done(`window_closed`) with a shortfall push. Then turn off a
+   plug we own; leave a person's plug alone.
 
-Two things stay on the RAW inputs: `car_status_fresh` (a typed number says
-nothing about the car's cached status), and everything `_finalize` records
-(`prev_soc` seeds the freshness clock after a restart; a manual value there
-would make the next unchanged cached reading look fresh and override the
-answer).
+Person edges (`plug.observe` saw a change we didn't command) are applied
+before the ladder, so a person switching off is honoured on the same tick.
 
-## The projection
+## The stall supervisor
 
-`projected_soc = max(reading_projection, session_projection)`, with a 1.15×
-margin on the session-cap term (`SESSION_CAP_MARGIN`, `const.py:81`, whose
-comment records the measured 1.0×-vs-1.15× slack that justified the number).
-The session cap must never be argued down by a reading projection
-that looks more optimistic; only the max of the two is trusted.
-
-## The anchor: matched SoC+timestamp pair
-
-`session.py` is deliberately split out from `logic.py`, because getting the
-anchor wrong is the easiest way to break everything downstream of it. The
-anchor is captured **only on the instant charging current actually starts
-flowing** (`charging_active_edge`), never on plug-on — `session.py:49-68`.
-A cable can sit plugged in for an hour before current flows, and anchoring
-at plug-on would date the whole projection from the wrong moment. If that
-first reading is stale (older than the expected reporting gap), the anchor
-is marked provisional and corrected **exactly once**, on the first fresh
-reading that arrives after it (`session.py:71-90`) — the correction moves
-the anchor's
-*value*, never its *timestamp*, so the session-cap duration still bounds the
-same real wall-clock time.
-
-The same-tick trap documented at `session.py:71-83`: on the very first
-`reduce()` call ever, `state.prev_soc_changed_at` is `None`, so *any* reading
-looks like a `fresh_reading_edge` — including the same stale reading the
-capture logic just used on this exact tick. Without the
-`not charging_active_edge` guard, that stale reading would "correct" the
-anchor against itself, immediately and meaninglessly. The guard is what
-makes the correction only fire on a reading that genuinely postdates the
-capture.
-
-## The rate model's one-directional guardrail
-
-`rate_model.py`'s `effective_rate()` computes
-`max(learned_rate, seed_rate)` — never the learned rate alone. This is
-structural, not a clamp on one term: an earlier version of this guardrail
-capped only the session-projection term, leaving the reading-projection term
-free to use a fast-biased learned rate, and stopped a real session **26
-points short of target**. The fix had to apply `max(learned, seed)`
-everywhere the rate is used, not just once. Any future change to the rate
-model must preserve `effective_rate() >= seed_rate` as an invariant, checked
-directly in `tests/test_rate_model.py`.
+Only for an occurrence that *has drawn* current. After
+`STALL_FIRST_SECONDS` without current: if the car says it's finished, done
+(`car_finished`); otherwise power-cycle (off `STALL_OFF_SECONDS`, on), up
+to `STALL_MAX_CYCLES` times with `STALL_RETRY_SECONDS` between; then done
+(`stalled`), off, one push. Current coming back at any point clears the
+stage. A car that never drew is reported once (`evse_no_power`) and never
+cycled.
 
 ## The coordinator is a funnel, not a brain
 
-`coordinator.py` gathers `Inputs` from the source and from entity-pushed
-settings, calls `reduce()` exactly once per tick, then actuates the plug,
-persists `SessionState` via `store.py`, and dispatches `Decision.events`
-through `notify.py`. It contains no charging policy of its own.
+`coordinator.py`, under one `asyncio.Lock` per tick: fetches telemetry,
+**then** reads the clock (a slow fetch must not produce an old `now`),
+reads the plug tri-state (`unavailable` → UNKNOWN), builds `Inputs`, calls
+`step()` once, actuates (`blocking=True`, exceptions caught), persists
+state and settings, dispatches events. Plug state-change events trigger a
+re-evaluation without a fetch. It contains no charging policy of its own.
 
 Entities never let the coordinator guess an `entity_id` by formatting a
-string (e.g. `f"switch.{entry_id}_enabled"`) — **Home Assistant derives
-entity IDs from the display name, not from `unique_id`**, so a guessed ID is
-wrong the moment a user renames anything. Instead, entities **push** their
-own value into the coordinator's `RuntimeSettings` via
-`request_settings_update()`, and the coordinator reads that struct. See
-`home-assistant-conventions` for the general form of this trap.
+string — **Home Assistant derives entity IDs from the display name, not
+from `unique_id`**. Entities push their value into `RuntimeSettings` via
+`request_settings_update()`. See `home-assistant-conventions`.
 
 ## Invariant checklist for a diff touching this layer
 
-Before committing a change to `logic.py`, `session.py`, or `rate_model.py`,
-check each of these against the diff, and name the scenario it would
-regress if broken:
-
-- [ ] Still zero HA/third-party imports (R-independent, but breaks
-  `testing`'s purity check).
-- [ ] Untrustworthy-SoC is still checked before the target comparison (R6).
-- [ ] Manual-off detection still runs before the window decision (no
-  scenario number — was a same-tick bug caught in review, not yet codified
-  as a regression test; treat it as load-bearing anyway).
-- [ ] The anchor is still only captured on `charging_active_edge`, never on
-  plug-on.
-- [ ] The anchor correction still can't fire on the same tick as its own
-  capture (the `not charging_active_edge` guard).
-- [ ] `effective_rate() >= seed_rate` still holds for every input (the
-  26-point incident).
-- [ ] A restart with an unknown owner and the plug on still resolves to OFF,
-  not "leave it alone" (R1, R4, R8).
-- [ ] `tests/test_scenarios.py` still passes in full — R1 through R16, no
-  exceptions, no edits to the scenarios themselves.
+- [ ] Still zero HA/third-party imports in the pure core.
+- [ ] UNKNOWN never produces a plug edge (R18 restart).
+- [ ] `now` never goes backwards inside `step()` (R18 late poll).
+- [ ] Only a new occurrence resets the window result (R17, R18).
+- [ ] Only a newer reading rebases the estimate; energy never decreases (R8, R11).
+- [ ] `working_efficiency ≤ prior × EFFICIENCY_MAX_GAIN` (the 26-point incident).
+- [ ] Only OUR plug's power marks a charge as drawn (R15).
+- [ ] `tests/test_features.py` passes in full — R1 through R18, with no
+  edits to the scenarios themselves — and so does the window invariant
+  in `tests/test_step.py`.

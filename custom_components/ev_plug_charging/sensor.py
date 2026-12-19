@@ -1,5 +1,5 @@
 """Read-only sensors. `projected_soc` is the interesting one: it shows the
-number the stop is actually gated on. logic.reduce() recomputes that value
+number the stop is actually gated on. core.step() recomputes that value
 from the persisted rate and anchor every tick -- it never reads this entity
 back, so nothing here can influence a decision."""
 from __future__ import annotations
@@ -74,7 +74,7 @@ class _BaseSensor(EvPlugChargingEntity, SensorEntity):
     @property
     def _soc(self):
         """The reading the last decision was made from -- telemetry, or a
-        manual value while that is in force (logic.effective_reading)."""
+        manual value while that is in force (estimate.take_reading)."""
         d = self._decision
         if d is not None:
             return d.soc
@@ -83,7 +83,7 @@ class _BaseSensor(EvPlugChargingEntity, SensorEntity):
 
 
 class ChargingStatusSensor(_BaseSensor):
-    """What the plug is doing and why, in words (logic.charging_status()).
+    """What the plug is doing and why, in words (core.charging_status()).
     An ENUM sensor with a translation_key so the state renders as a
     sentence in the user's language while automations still match on the
     stable code. The raw decision reason rides along as an attribute for
@@ -136,7 +136,7 @@ class SocSensor(_BaseSensor):
 
 
 class ProjectedSocSensor(_BaseSensor):
-    """Displays what logic.reduce() just computed. The next reduce() call
+    """Displays what core.step() just computed. The next step() call
     recomputes it fresh from persisted state and does NOT read this entity
     back -- a decision must never depend on a display entity's cached
     value."""
@@ -191,7 +191,7 @@ class EstimatedChargeTimeSensor(_BaseSensor):
         if soc is None:
             return None
         needed = max(0.0, self.coordinator.settings.target_soc - soc)
-        rate = self.coordinator._effective_rate().minutes_per_percent  # noqa: SLF001
+        rate = self.coordinator.minutes_per_percent()
         return round(needed * rate / 60, 1)
 
 
@@ -218,14 +218,17 @@ class MinutesPerPercentSensor(_BaseSensor):
 
     @property
     def native_value(self):
-        return round(self.coordinator._effective_rate().minutes_per_percent, 2)  # noqa: SLF001
+        return round(self.coordinator.minutes_per_percent(), 2)
 
     @property
     def extra_state_attributes(self):
         s = self._state_obj
         if not s:
             return {}
-        return {"sample_count": len(s.rate_samples)}
+        return {
+            "efficiency": round(self.coordinator.working_efficiency(), 3),
+            "efficiency_samples": len(s.estimate.efficiency_samples),
+        }
 
 
 class ChargeStartedAtSensor(_BaseSensor):
@@ -238,7 +241,7 @@ class ChargeStartedAtSensor(_BaseSensor):
     @property
     def native_value(self) -> datetime | None:
         s = self._state_obj
-        return s.charge_started_at if s else None
+        return s.window.charge_started_at if s else None
 
 
 class ChargeSourceSensor(_BaseSensor):
@@ -254,12 +257,9 @@ class ChargeSourceSensor(_BaseSensor):
 
 
 class LastChargeSourceSensor(_BaseSensor):
-    """The sticky companion to ChargeSourceSensor: how the session that
-    just ended was actually powered, still correct once the live value has
-    fallen back to "none". Needed because a car-confirmed completion
-    (logic.reduce()'s car_finished_edge) can arrive well after the live
-    charge_source has already gone quiet, and a notification that says
-    "charged via none" is useless."""
+    """The sticky companion to ChargeSourceSensor: how the last charge was
+    actually powered, still correct once the live value has fallen back to
+    "none"."""
 
     _attr_icon = "mdi:history"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -285,7 +285,7 @@ class SessionEnergySensor(_BaseSensor):
     @property
     def native_value(self):
         s = self._state_obj
-        return round(s.session_energy_kwh, 3) if s else None
+        return round(s.estimate.energy_kwh - s.window.energy_at_open, 3) if s else None
 
 
 class MonthlyEnergySensor(_BaseSensor):
@@ -317,9 +317,9 @@ class TotalEnergySensor(_BaseSensor):
 
 
 class DaysSinceChargeSensor(_BaseSensor):
-    """Free: the integration already knows when its own sessions end
-    (SessionState.charge_completed_at, set at logic._mark_complete's one
-    choke point)."""
+    """Free: the integration already knows when its own charges end
+    (CoreState.charge_completed_at, set when an occurrence that drew power
+    becomes done)."""
 
     _attr_icon = "mdi:ev-station"
     _attr_native_unit_of_measurement = "d"

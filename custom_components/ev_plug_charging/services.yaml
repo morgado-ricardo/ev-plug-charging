@@ -16,7 +16,7 @@ refresh_source:
   name: Refresh source
   description: >-
     Manually requests a fresh reading from the configured telemetry source
-    -- the equivalent of the automatic rescue wakeup, but on demand.
+    -- for PSACC this wakes the car, at a 12V cost.
   fields:
     config_entry_id:
       name: Config entry
@@ -52,9 +52,9 @@ set_soc:
 reset_rate_learning:
   name: Reset rate learning
   description: >-
-    Clears the learned charge-rate sample buffer. Use after a capacity or
-    vehicle change -- stale samples plus a new seed give a discontinuous
-    session cap.
+    Forgets the calibrated charge efficiency, going back to the prior. Use
+    after a capacity or vehicle change -- samples from the old car would
+    skew the estimate.
   fields:
     config_entry_id:
       name: Config entry
