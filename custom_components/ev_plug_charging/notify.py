@@ -30,12 +30,14 @@ from .const import (
     DOMAIN,
     EVENT_CHARGE_NOT_STARTED,
     EVENT_CHARGE_STARTED,
+    EVENT_END_SOC_REQUESTED,
     EVENT_PLUG_COMMANDED,
+    END_SOC_PROMPT_TAG,
     PERSISTENT_EVENTS,
     SOC_PROMPT_TAG,
 )
 from .models import Event
-from .prompt import soc_prompt
+from .prompt import end_soc_prompt, soc_prompt
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,6 +46,7 @@ _TITLES = {
     f"{DOMAIN}_charge_not_started": "EV - charge NOT started",
     f"{DOMAIN}_charge_complete": "EV charging complete",
     f"{DOMAIN}_charge_stalled": "EV - car stopped charging",
+    f"{DOMAIN}_end_soc_requested": "EV - what does the car show?",
     f"{DOMAIN}_window_shortfall": "EV charging stopped (window closed)",
     f"{DOMAIN}_soc_stale": "EV - SoC not updating",
     f"{DOMAIN}_refresh_attempted": "EV - requesting a fresh reading",
@@ -181,6 +184,9 @@ async def _async_push(
         if (event.name == EVENT_CHARGE_NOT_STARTED or stale_start) and entry_id
         else None
     )
+    tag = SOC_PROMPT_TAG
+    if event.name == EVENT_END_SOC_REQUESTED and entry_id:
+        prompt, tag = end_soc_prompt(event.data, entry_id), END_SOC_PROMPT_TAG
 
     if hass.services.has_service(domain, service):
         data: dict[str, Any] = {"tag": "ev-plug-charging", "priority": "high", "ttl": 0}
@@ -190,7 +196,7 @@ async def _async_push(
             data["actions"] = prompt["actions"]
             # Its own tag, so the next routine push (which all share
             # "ev-plug-charging") cannot replace the question unanswered.
-            data["tag"] = SOC_PROMPT_TAG
+            data["tag"] = tag
         await hass.services.async_call(
             domain,
             service,

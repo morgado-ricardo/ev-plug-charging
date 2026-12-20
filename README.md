@@ -82,10 +82,10 @@ State of charge comes from a pluggable **telemetry source** on top of that.
 Today there is one: [PSA Car Controller](https://github.com/flobz/psa_car_controller)
 (PSACC), which covers Peugeot, Citroën, DS, Opel/Vauxhall and the
 PSA-platform Fiat/Jeep models. It supplies the starting points the
-estimate runs from, and the pairs of readings that calibrate the charge
-efficiency — and nothing more. That calibration is bounded so it can push
-the stop **later** freely, but earlier only a little: see
-[Efficiency self-calibration](#efficiency-self-calibration-and-why-it-only-slows-down-freely).
+estimate runs from, and the readings at the end of each charge that teach
+the charge efficiency — and nothing more. That learning is bounded so it
+can push the stop **later** freely, but earlier only a little: see
+[Efficiency learning](#efficiency-learning-and-why-it-only-slows-down-freely).
 
 Turn telemetry off entirely and the plug still isn't useless: **`Timed`
 mode needs no state of charge at all** — it charges for the window and
@@ -97,7 +97,7 @@ PSACC is a good fit and it is what exists now, but it is not what makes any
 of this useful on its own. Everything above the source works on a
 *normalised snapshot*: a number, a "is it charging" flag, and a timestamp.
 Nothing in the estimate, the stop, the staleness display or the
-calibration knows or cares where those came from.
+efficiency learning knows or cares where those came from.
 
 Which means the source can be almost anything:
 
@@ -173,12 +173,13 @@ what session cost is computed from, and there's nothing sensible to default
 it to. Everything else has a working default and can be left as-is.
 
 There's no charge-efficiency field. It's the one number in this table
-nobody can actually look up, so it starts from a deliberately pessimistic
-internal value rather than a guess dressed up as a setting — and unlike
-capacity and current, it doesn't stay fixed: see
-[Efficiency self-calibration](#efficiency-self-calibration-and-measured-ac-power)
-below for how it corrects itself from real sessions, and why it's still
-bounded.
+nobody can actually look up, so it starts from a slightly pessimistic
+internal value (0.90) rather than a guess dressed up as a setting — and
+unlike capacity and current, it doesn't stay fixed: see
+[Efficiency learning](#efficiency-learning-and-why-it-only-slows-down-freely)
+below for how it learns from your own charges, and why it's still bounded.
+Enter the battery's **usable** capacity: the car's 0–100 % covers that, not
+the gross pack size.
 
 Capacity, current and the poll interval can be changed later from
 **Options**, along with notification targets and which events to mute.
@@ -209,7 +210,11 @@ window"*; attribute `decision_reason` carries the raw code), `*_battery_soc` (th
 `soc_origin` says `telemetry` or `manual`), `*_projected_soc`
 (the estimate — **the one that gates the stop**), `*_charge_needed`,
 `*_estimated_charge_time`, `*_soc_silence`, `*_minutes_per_percent` (what
-the working efficiency implies at your current), `*_charge_started_at`, `*_charge_source`,
+the working efficiency implies at your current), `*_charge_efficiency` (the
+efficiency in use; attributes list the measured charges),
+`*_estimate_deviation` (how far the last measured charge ended from what the
+estimate predicted, and the efficiency that would have explained it),
+`*_charge_started_at`, `*_charge_source`,
 `*_last_charge_source`, `*_days_since_charge`, `*_session_energy`,
 `*_monthly_energy`, `*_lifetime_energy`.
 
@@ -217,7 +222,8 @@ Binary sensors: `*_soc_stale`, `*_charging_bypassed`, `*_charging_active`,
 `*_plug_delivering_power`, `*_plug_overheating`, `*_in_charge_window`,
 `*_source_reachable`, `*_completion_notified`.
 
-Buttons: `*_refresh_source`, `*_reset_rate_learning`.
+Buttons: `*_refresh_source`, `*_reset_rate_learning` ("Reset learned
+efficiency"; a fresh install names it `*_reset_learned_efficiency`).
 
 If your source exposes the vehicle's 12 V battery (PSACC does), four more
 sensors and a binary sensor appear — see
@@ -295,9 +301,10 @@ ignored**, so "yes" the next morning can't move last night's estimate.
 
 With **No telemetry**, every Smart charge starts this way. What you don't
 get without telemetry, because each needs the car itself to report: bypass
-detection, the car's own "finished" report, 12 V tracking, the daily
-wakeup, and efficiency calibration (there are never two readings to pair,
-so the efficiency stays at its prior). `Timed`
+detection, the car's own "finished" report, 12 V tracking and the daily
+wakeup. The efficiency still learns, from your answers to the end-of-charge
+question (see
+[Efficiency learning](#efficiency-learning-and-why-it-only-slows-down-freely)). `Timed`
 mode needs no state of charge at all.
 
 > **`binary_sensor.*_in_charge_window` is display-only.** Never gate an
@@ -336,34 +343,48 @@ Then: open a dashboard → pencil → ⋮ → **Raw configuration editor** → p
 Save. That replaces the whole dashboard, so use a new empty one — or paste
 just the `cards:` list into a view you already have.
 
-## Efficiency self-calibration, and why it only slows down freely
+## Efficiency learning, and why it only slows down freely
 
 The estimate needs one number besides capacity: how much of the energy the
-plug measures ends up in the battery. It starts from an intentionally
-pessimistic prior (0.85 — losses in the on-board charger and the cable),
-and corrects itself from your own charges.
+plug measures ends up in the battery, as the car counts it. It starts from
+a slightly pessimistic value (0.90 — losses in the on-board charger and the
+cable) and learns from your own charges.
 
-A sample is two readings from the car during the same night's charge, at
-least 10 points and 1 kWh apart: `(SoC gained × capacity) ÷ kWh the plug
-measured between them`. Pairs are matched to the plug's energy *at each
-reading's own timestamp*, so a reading that lands an hour late isn't
-credited with an hour of charge it already includes. Implausible samples
-(outside 0.5–0.95) are ignored. With at least three, the median of the
-last five, with a small conservative derate, replaces the prior.
+One charge, one sample: `(level at the end − level at the start) × capacity
+÷ kWh the plug measured between them`. A charge starts when current flows
+from a known, recent level (a reading from the car, or one you typed in)
+and ends once current has been off for five minutes. Its end level is:
+
+- **with telemetry**: the car's reading after the charge, up to six hours
+  later (or its last reading during the charge, if none comes after);
+- **without it**: your answer to one push, sent when the window closes —
+  *"Charge window closed. The estimate is 48%. What does the car show?"* —
+  with a reply field. Only that answer counts, and only within three hours
+  of the question: a level typed into the dashboard, or a late answer, may
+  come after the car was driven, which would teach it nonsense. The answer
+  also corrects the estimate. Samples from the old per-window calibration
+  are dropped on upgrade, since it ran low.
+
+Charges that say little are recorded but not learned: under 10 points
+gained, ending at 99 % or more, or a result outside 0.5–1.05. (The upper
+bound is above 1 on purpose: the number is really "% per kWh against your
+configured capacity", so it also absorbs a capacity that's a little high.)
+With at least three charges, the median of the last five, with a small
+conservative derate, replaces the starting value.
 
 That working efficiency can move **down** without limit — a slower
 estimate just overshoots a little. It can move **up** at most 20% over the
-prior. The reason is asymmetry: an estimate that runs fast stops the charge
-short of what you asked for, which you find out in the morning; one that
-runs slow overshoots by a point or two. One of those is a real failure;
-the other is a rounding error.
+starting value. The reason is asymmetry: an estimate that runs fast stops
+the charge short of what you asked for, which you find out in the morning;
+one that runs slow overshoots by a point or two. One of those is a real
+failure; the other is a rounding error.
 
-Because state-of-charge reporting is sparse by design, qualifying sessions
-are not frequent — expect this to take weeks, not days, to move off the
-starting value on a quiet feed. The diagnostics download shows the current
-working efficiency, how many samples it's based on, the measured AC power,
-and whether the 20% cap is currently the thing holding it back, so "nothing
-has changed yet" is visibly different from "something is broken".
+`*_charge_efficiency` shows the value in use and the charges it learned
+from; `*_estimate_deviation` shows how far the last measured charge ended
+from the estimate (car minus estimate, in points) and what efficiency would
+have explained it, so drift is visible before it matters. The
+**Reset learned efficiency** button (or `reset_rate_learning`) forgets
+everything learned and goes back to the starting value.
 
 ## 12 V auxiliary battery
 
@@ -402,6 +423,8 @@ built from; `charge_started` adds `stale` and `projected_soc`),
 `charge_complete`,
 `charge_stalled`, `window_shortfall`, `refresh_attempted`,
 `bypass_detected`, `overheat_cutoff`, `evse_no_power`,
+`end_soc_requested` (the end-of-charge question; carries `projected_soc`,
+`start_soc`, `start_at`, `energy_kwh`, `window_id`),
 `aux_battery_low`, `aux_battery_critical`.
 
 `charge_complete` fires once per window occurrence: when the estimate
@@ -465,8 +488,9 @@ push.
   [Telling it the state of charge yourself](#telling-it-the-state-of-charge-yourself).
 - **`ev_plug_charging.refresh_source`** — manually request a fresh reading
   (wakes the car).
-- **`ev_plug_charging.reset_rate_learning`** — forget the efficiency
-  calibration samples. Use after a vehicle or capacity change.
+- **`ev_plug_charging.reset_rate_learning`** — forget the learned
+  efficiency and go back to the starting value. Use after a vehicle or
+  capacity change, or a run of wrong readings.
 - **`ev_plug_charging.mark_completion_notified`** — claim tonight's
   completion push from outside, so an external automation can own the
   notification without this integration also sending one. The charge
@@ -601,13 +625,13 @@ pytest -q
 ruff check custom_components/
 ```
 
-The decision core (`core.py` and its three machines `window.py`,
-`estimate.py`, `plug.py`, plus `source.py` and `store.py`) has
+The decision core (`core.py` and its four machines `window.py`,
+`estimate.py`, `plug.py`, `learn.py`, plus `source.py` and `store.py`) has
 **zero Home Assistant imports** and is fully testable with
 plain `pytest`, with Home Assistant not installed. That's a tested property,
 not a convention.
 
-`tests/test_features.py` holds the regression scenarios (R1–R18), each
+`tests/test_features.py` holds the regression scenarios (R1–R19), each
 one a real failure that happened once, run as whole nights through a real
 Home Assistant with a simulated car, plug and PSACC. It is the acceptance
 gate for any change to the decision logic.

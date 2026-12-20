@@ -14,9 +14,8 @@ the energy our plug has measured since.
 - It never moves backwards without a newer reading, and it carries over
   between nights: the next window starts from where the last charge ended.
 
-Efficiency self-calibrates from pairs of telemetry readings taken in the
-same occurrence, at least EFFICIENCY_MIN_SOC_GAIN points and
-EFFICIENCY_MIN_ENERGY_KWH apart. One pair, one sample.
+The efficiency is learned from whole charges by learn.py;
+working_efficiency() below turns what it measured into the value in use.
 
 Zero Home Assistant imports.
 """
@@ -31,11 +30,7 @@ from .const import (
     DRIVE_GAP_MIN_SECONDS,
     EFFICIENCY_DERATE,
     EFFICIENCY_MAX_GAIN,
-    EFFICIENCY_MAX_PLAUSIBLE,
-    EFFICIENCY_MIN_ENERGY_KWH,
-    EFFICIENCY_MIN_PLAUSIBLE,
     EFFICIENCY_MIN_SAMPLES,
-    EFFICIENCY_MIN_SOC_GAIN,
     EFFICIENCY_SAMPLE_WINDOW,
 )
 from .models import EstimateState, Reading
@@ -139,7 +134,6 @@ def take_reading(
     now: datetime,
     telemetry: Optional[Reading],
     manual: Optional[Reading],
-    capacity_kwh: float,
 ) -> tuple[EstimateState, bool]:
     """Rebase on the newest trusted reading, if one is newer than the start
     point. Returns (state, rebased)."""
@@ -158,39 +152,14 @@ def take_reading(
     if best is None:
         return es, False
     reading, source = best
-    at_energy = energy_at(es, reading.at)
     es = replace(
         es,
         start_soc=float(reading.soc),
         start_at=reading.at,
         start_source=source,
-        start_energy_kwh=at_energy,
+        start_energy_kwh=energy_at(es, reading.at),
     )
-    return _calibrate(es, reading, source, at_energy, capacity_kwh), True
-
-
-def _calibrate(
-    es: EstimateState, reading: Reading, source: str, at_energy: float, capacity_kwh: float
-) -> EstimateState:
-    if source != "telemetry":
-        return replace(es, calib_soc=None, calib_energy_kwh=None)
-    if es.calib_soc is None or es.calib_energy_kwh is None:
-        return replace(es, calib_soc=reading.soc, calib_energy_kwh=at_energy)
-    gained = reading.soc - es.calib_soc
-    energy = at_energy - es.calib_energy_kwh
-    if gained < 0:
-        return replace(es, calib_soc=reading.soc, calib_energy_kwh=at_energy)
-    if gained < EFFICIENCY_MIN_SOC_GAIN or energy < EFFICIENCY_MIN_ENERGY_KWH:
-        return es  # keep the earlier end of the pair; wait for a wider gap
-    sample = gained / 100.0 * capacity_kwh / energy
-    samples = es.efficiency_samples
-    if EFFICIENCY_MIN_PLAUSIBLE <= sample <= EFFICIENCY_MAX_PLAUSIBLE:
-        samples = (samples + (round(sample, 4),))[-EFFICIENCY_SAMPLE_WINDOW * 2 :]
-    return replace(es, efficiency_samples=samples, calib_soc=reading.soc, calib_energy_kwh=at_energy)
-
-
-def clear_calibration(es: EstimateState) -> EstimateState:
-    return replace(es, calib_soc=None, calib_energy_kwh=None)
+    return es, True
 
 
 def value(es: EstimateState, efficiency: float, capacity_kwh: float) -> Optional[float]:

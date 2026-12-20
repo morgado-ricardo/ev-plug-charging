@@ -175,6 +175,7 @@ _MUTABLE_EVENTS = (
     "bypass_detected",
     "evse_no_power",
     "charge_stalled",
+    "end_soc_requested",
 )
 
 

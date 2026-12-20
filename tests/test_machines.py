@@ -1,4 +1,5 @@
-"""Unit tests for the three machines (window.py, estimate.py, plug.py) and
+"""Unit tests for the window, estimate and plug machines (learn.py has its
+own, test_learn.py) and
 the persistence codec, each on its own, with no Home Assistant. The whole
 integration is tested night by night in test_features.py; these pin the
 small rules each machine is made of."""
@@ -15,6 +16,8 @@ from ev_plug_charging import window as win
 from ev_plug_charging.models import (
     CoreState,
     EstimateState,
+    LearnPhase,
+    LearnState,
     PlugAction,
     PlugObserved,
     PlugState,
@@ -119,9 +122,9 @@ def test_value_is_start_plus_energy():
 
 def test_only_a_newer_reading_rebases():
     es = EstimateState(start_soc=60.0, start_at=dt(18, 0), start_source="telemetry")
-    same, moved = est.take_reading(es, dt(23, 0), Reading(55.0, dt(18, 0)), None, 50.0)
+    same, moved = est.take_reading(es, dt(23, 0), Reading(55.0, dt(18, 0)), None)
     assert not moved and same.start_soc == 60.0
-    newer, moved = est.take_reading(es, dt(23, 0), Reading(55.0, dt(22, 0)), None, 50.0)
+    newer, moved = est.take_reading(es, dt(23, 0), Reading(55.0, dt(22, 0)), None)
     assert moved and newer.start_soc == 55.0 and newer.start_source == "telemetry"
 
 
@@ -129,30 +132,16 @@ def test_a_reading_is_matched_with_the_energy_of_its_own_moment():
     es = EstimateState(start_soc=50.0, start_at=dt(21, 0))
     for minute in range(0, 61, 2):
         es = est.accumulate(es, dt(22, 0) + timedelta(minutes=minute), 100 + minute * 0.03, 1800, 120)
-    es, _ = est.take_reading(es, dt(23, 0), Reading(52.0, dt(22, 30)), None, 50.0)
+    es, _ = est.take_reading(es, dt(23, 0), Reading(52.0, dt(22, 30)), None)
     assert es.start_energy_kwh == pytest.approx(0.9, abs=0.01)  # 30 min in, not 60
 
 
 def test_a_persons_answer_wins_a_tie_with_telemetry():
     es = EstimateState(start_soc=60.0, start_at=dt(22, 0), start_source="telemetry")
-    es, moved = est.take_reading(es, dt(23, 0), None, Reading(50.0, dt(22, 0)), 50.0)
+    es, moved = est.take_reading(es, dt(23, 0), None, Reading(50.0, dt(22, 0)))
     assert moved and es.start_soc == 50.0 and es.start_source == "manual"
-    _, moved = est.take_reading(es, dt(23, 0), None, Reading(50.0, dt(22, 0)), 50.0)
+    _, moved = est.take_reading(es, dt(23, 0), None, Reading(50.0, dt(22, 0)))
     assert not moved
-
-
-def test_calibration_records_one_sample_per_wide_enough_pair():
-    es = EstimateState(energy_kwh=0.0)
-    es, _ = est.take_reading(es, dt(22, 0), Reading(50.0, dt(22, 0)), None, 50.0)
-    es = est.accumulate(es, dt(22, 0), 0.0, 0, 0)
-    es = est.accumulate(es, dt(23, 0), 3.0, 0, 0)
-    es, _ = est.take_reading(es, dt(23, 0), Reading(55.0, dt(23, 0)), None, 50.0)
-    assert es.efficiency_samples == ()  # 5 points: too close
-    es = est.accumulate(es, dt(23, 30), 6.0, 0, 0)
-    es, _ = est.take_reading(es, dt(23, 30), Reading(60.0, dt(23, 30)), None, 50.0)
-    assert es.efficiency_samples == (pytest.approx(10 / 100 * 50 / 6.0, abs=1e-3),)
-    es, _ = est.take_reading(es, dt(23, 31), Reading(60.0, dt(23, 31)), None, 50.0)
-    assert len(es.efficiency_samples) == 1  # the same pair is never recorded twice
 
 
 def test_working_efficiency_needs_agreement_and_is_bounded_upwards():
@@ -206,13 +195,17 @@ def test_store_round_trip():
     state = CoreState(
         window=WindowState(occurrence=dt(22, 0), closed=False, result=Result.DONE, done_reason="stalled"),
         estimate=EstimateState(start_soc=60.0, start_at=dt(18, 0), start_source="telemetry",
-                               energy_kwh=3.0, trail=((dt(22, 0), 1.0),), efficiency_samples=(0.8,)),
+                               energy_kwh=3.0, trail=((dt(22, 0), 1.0),)),
+        learn=LearnState(phase=LearnPhase.ENDED, start_soc=40.0, start_at=dt(18, 0), start_source="manual",
+                         last_current_at=dt(23, 0), asked=True, samples=(0.8,), last_at=dt(23, 0),
+                         last_end_soc=60.0, last_predicted_soc=58.0, last_accepted=True),
         plug=PlugState(observed=PlugObserved.ON, last_command=PlugAction.ON, owned=True),
         last_telemetry=Reading(60.0, dt(18, 0)),
     )
     back = store.from_dict(store.to_dict(state))
     assert back.window == state.window
     assert back.estimate == state.estimate
+    assert back.learn == state.learn
     assert back.last_telemetry == state.last_telemetry
     assert back.plug.observed is PlugObserved.UNKNOWN  # never an edge across a restart
     assert back.plug.owned and back.plug.last_command is PlugAction.ON
@@ -229,10 +222,18 @@ def test_store_migrates_the_old_session_state():
     }
     state = store.from_dict(old)
     assert state.estimate.start_soc == 68.0 and state.estimate.start_source == "telemetry"
-    assert state.estimate.efficiency_samples == (0.91,)
+    assert state.learn.samples == ()  # the old calibration ran low: dropped
     assert state.last_telemetry == Reading(68.0, datetime(2026, 3, 4, 17, 30, tzinfo=timezone.utc))
     assert state.aux_battery_samples == (("2026-03-04", 80.0),)
     assert state.window.result is Result.PENDING
+
+
+def test_store_drops_the_old_per_window_samples():
+    saved = store.to_dict(CoreState())
+    del saved["learn"]
+    saved["estimate"]["efficiency_samples"] = [0.9447]
+    saved["estimate"]["calib_soc"] = 50.0
+    assert store.from_dict(saved).learn == LearnState()
 
 
 def test_store_tolerates_garbage():

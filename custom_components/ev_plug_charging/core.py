@@ -2,7 +2,7 @@
 
     step(state, inputs) -> (state, Decision)
 
-It advances the three machines and then asks one question: what should the
+It advances the four machines and then asks one question: what should the
 plug be? The answer is a short ladder, first match wins:
 
   1. overheating                     -> off (and the master switch goes off)
@@ -30,6 +30,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from . import estimate as est_mod
+from . import learn as learn_mod
 from . import plug as plug_mod
 from . import window as win_mod
 from .const import (
@@ -97,10 +98,9 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
     ws, opened, closing = win_mod.advance(state.window, open_at, in_window, es.energy_kwh)
     ps = state.plug
     if opened:
-        es = est_mod.clear_calibration(es)
         ps = replace(ps, no_power_since=None, stall_stage=0, cycle_off_until=None)
 
-    es, _ = est_mod.take_reading(es, now, inp.telemetry, inp.manual, inp.capacity_kwh)
+    es, _ = est_mod.take_reading(es, now, inp.telemetry, inp.manual)
     estimate = est_mod.value(es, inp.efficiency, inp.capacity_kwh)
     smart = inp.mode is ChargeMode.SMART
     at_target = smart and estimate is not None and estimate >= inp.target_soc
@@ -296,6 +296,22 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
             last_wakeup = now
             events.append(Event(EVENT_REFRESH_ATTEMPTED, {"trigger": "daily"}))
 
+    # ---- learn: measure whole charges for efficiency ----------------------
+    ls, learn_events = learn_mod.observe(
+        state.learn,
+        now=now,
+        es=es,
+        charging_active=charging_active,
+        end_answer=inp.end_answer,
+        end_answer_window_id=inp.end_answer_window_id,
+        efficiency=inp.efficiency,
+        capacity_kwh=inp.capacity_kwh,
+        window_closing=closing,
+        estimate=_r(estimate),
+        window_id=win_mod.occurrence_id(ws.occurrence),
+    )
+    events.extend(learn_events)
+
     # ---- act ------------------------------------------------------------------
     ps, action = plug_mod.command(ps, want, now)
 
@@ -324,6 +340,7 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
         window=ws,
         estimate=es,
         plug=ps,
+        learn=ls,
         last_tick_at=now,
         ha_started_at=ha_started_at,
         last_daily_wakeup_at=last_wakeup,
@@ -492,6 +509,6 @@ def claim_completion(state: CoreState) -> CoreState:
 
 
 def reset_learning(state: CoreState) -> CoreState:
-    """Forget the calibrated efficiency (after a capacity or vehicle change)."""
-    es = est_mod.clear_calibration(state.estimate)
-    return replace(state, estimate=replace(es, efficiency_samples=()))
+    """Forget the learned efficiency and start over from the prior (after a
+    capacity or vehicle change, or a run of bad readings)."""
+    return replace(state, learn=learn_mod.reset(state.learn))

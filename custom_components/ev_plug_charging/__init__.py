@@ -20,6 +20,8 @@ from .const import (
     CONF_CHARGE_EFFICIENCY,
     CONF_CHARGE_POWER_KW,
     CONF_EFFICIENCY_PRIOR,
+    DEFAULT_EFFICIENCY_PRIOR,
+    LEGACY_EFFICIENCY_PRIORS,
     CONF_NOTIFY_SERVICE,
     CONF_NOTIFY_TARGETS,
     CONF_RESCUE_REFRESH_ENABLED,
@@ -122,6 +124,11 @@ async def async_migrate_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> bo
     controlled was removed, and nothing reads the key; left in place it
     would sit in the entry forever, since only a later Options save would
     drop it. Popped from both dicts for the same reason as above.
+
+    v5 -> v6: an efficiency prior still on an earlier shipped default
+    (LEGACY_EFFICIENCY_PRIORS: 0.82, 0.75) moves to DEFAULT_EFFICIENCY_PRIOR,
+    which whole-charge measurements showed to be closer. A value someone
+    chose is left alone.
     """
     if entry.version == CONFIG_VERSION:
         return True
@@ -159,6 +166,11 @@ async def async_migrate_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> bo
     if entry.version < 5:
         data.pop(CONF_RESCUE_REFRESH_ENABLED, None)
         options.pop(CONF_RESCUE_REFRESH_ENABLED, None)
+
+    if entry.version < 6:
+        prior = data.get(CONF_EFFICIENCY_PRIOR)
+        if prior is not None and any(abs(float(prior) - p) < 1e-9 for p in LEGACY_EFFICIENCY_PRIORS):
+            data[CONF_EFFICIENCY_PRIOR] = DEFAULT_EFFICIENCY_PRIOR
 
     hass.config_entries.async_update_entry(
         entry, data=data, options=options, version=CONFIG_VERSION

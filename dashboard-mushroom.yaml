@@ -225,21 +225,21 @@ views:
           action: more-info
 
       # -- The learned charge rate ------------------------------------
-      # sample_count tells you whether it is still on the configured
-      # seed or has started learning from your own sessions.
+      # efficiency_samples tells you whether it is still on the starting
+      # efficiency or has started learning from your own charges.
       - type: custom:mushroom-template-card
         entity: sensor.ev_minutes_per_percent
         primary: >-
           {{ states('sensor.ev_minutes_per_percent') }} min per 1%
         secondary: >-
-          {% set n = state_attr('sensor.ev_minutes_per_percent', 'sample_count')
-          | int(0) %} {% if n == 0 %}From your configured figures — no sessions
-          learned yet {% elif n < 3 %}{{ n }} session{{ 's' if n != 1 else '' }}
-          recorded — needs 3 to start learning {% else %}Learned from {{ n }}
-          sessions{% endif %}
+          {% set n = state_attr('sensor.ev_minutes_per_percent', 'efficiency_samples')
+          | int(0) %} {% if n == 0 %}From the starting efficiency — no charges
+          measured yet {% elif n < 3 %}{{ n }} charge{{ 's' if n != 1 else '' }}
+          measured — needs 3 to start learning {% else %}Learned from {{ n }}
+          charges{% endif %}
         icon: mdi:speedometer
         icon_color: >-
-          {% set n = state_attr('sensor.ev_minutes_per_percent', 'sample_count')
+          {% set n = state_attr('sensor.ev_minutes_per_percent', 'efficiency_samples')
           | int(0) %} {% if n >= 3 %}green{% else %}grey{% endif %}
         tap_action:
           action: more-info
@@ -263,8 +263,12 @@ views:
             name: Daily wakeup
           - entity: time.ev_daily_wakeup_time
             name: Daily wakeup time
-          - entity: button.ev_reset_rate_learning
-            name: Reset rate learning
+          - entity: sensor.ev_charge_efficiency
+            name: Charge efficiency
+          - entity: sensor.ev_estimate_deviation
+            name: Estimate deviation (last charge)
+          - entity: button.ev_reset_learned_efficiency
+            name: Reset learned efficiency
 
       - type: statistics-graph
         title: Energy per day

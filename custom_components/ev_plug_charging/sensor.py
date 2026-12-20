@@ -13,7 +13,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import DOMAIN, EFFICIENCY_MIN_SAMPLES
 from .coordinator import EvPlugChargingCoordinator
 from .entity import EvPlugChargingEntity
 from .models import ChargingStatus
@@ -30,6 +30,8 @@ async def async_setup_entry(
         ChargeNeededSensor(coordinator, entry),
         EstimatedChargeTimeSensor(coordinator, entry),
         MinutesPerPercentSensor(coordinator, entry),
+        ChargeEfficiencySensor(coordinator, entry),
+        EstimateDeviationSensor(coordinator, entry),
         ChargeStartedAtSensor(coordinator, entry),
         ChargeSourceSensor(coordinator, entry),
         LastChargeSourceSensor(coordinator, entry),
@@ -227,7 +229,74 @@ class MinutesPerPercentSensor(_BaseSensor):
             return {}
         return {
             "efficiency": round(self.coordinator.working_efficiency(), 3),
-            "efficiency_samples": len(s.estimate.efficiency_samples),
+            "efficiency_samples": len(s.learn.samples),
+        }
+
+
+class ChargeEfficiencySensor(_BaseSensor):
+    """The efficiency the estimate uses now (learn.py): the starting value
+    until EFFICIENCY_MIN_SAMPLES whole charges are measured, then learned."""
+
+    _attr_icon = "mdi:battery-charging-high"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry, "charge_efficiency", "Charge efficiency")
+
+    @property
+    def native_value(self):
+        return round(self.coordinator.working_efficiency(), 3)
+
+    @property
+    def extra_state_attributes(self):
+        s = self._state_obj
+        if not s:
+            return {}
+        return {
+            "starting_efficiency": round(self.coordinator.efficiency_prior, 3),
+            "learned": len(s.learn.samples) >= EFFICIENCY_MIN_SAMPLES,
+            "samples": list(s.learn.samples),
+            "samples_needed": EFFICIENCY_MIN_SAMPLES,
+            "measuring": s.learn.phase.value,
+        }
+
+
+class EstimateDeviationSensor(_BaseSensor):
+    """The deviation monitor: how far the last measured charge ended from
+    what the estimate predicted for it (car minus estimate, in points), and
+    the efficiency that would have explained it."""
+
+    _attr_icon = "mdi:delta"
+    _attr_native_unit_of_measurement = "%"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry, "estimate_deviation", "Estimate deviation")
+
+    @property
+    def native_value(self):
+        s = self._state_obj
+        ls = s.learn if s else None
+        if ls is None or ls.last_end_soc is None or ls.last_predicted_soc is None:
+            return None
+        return round(ls.last_end_soc - ls.last_predicted_soc, 1)
+
+    @property
+    def extra_state_attributes(self):
+        s = self._state_obj
+        if not s or s.learn.last_at is None:
+            return {}
+        ls = s.learn
+        return {
+            "measured_at": ls.last_at.isoformat(),
+            "start_soc": ls.last_start_soc,
+            "end_soc": ls.last_end_soc,
+            "end_source": ls.last_end_source,
+            "predicted_soc": ls.last_predicted_soc,
+            "energy_kwh": ls.last_energy_kwh,
+            "efficiency_used": ls.last_efficiency_used,
+            "implied_efficiency": ls.last_implied_efficiency,
+            "accepted": ls.last_accepted,
         }
 
 

@@ -1,4 +1,4 @@
-"""The three machines' persisted state, the efficiency calibration, and
+"""The four machines' persisted state, the efficiency learning, and
 the last decision's `reason`.
 
 This is the one place that shows WHY the integration did what it did: which
@@ -41,7 +41,7 @@ async def async_get_config_entry_diagnostics(
     coordinator: EvPlugChargingCoordinator = hass.data[DOMAIN][entry.entry_id]
     state = coordinator.state
     prior = entry.data.get(CONF_EFFICIENCY_PRIOR, DEFAULT_EFFICIENCY_PRIOR)
-    samples = state.estimate.efficiency_samples
+    samples = state.learn.samples
 
     last_decision = coordinator.last_decision
 
@@ -71,7 +71,7 @@ async def async_get_config_entry_diagnostics(
         "efficiency_calibration": {
             "efficiency_prior": prior,
             "efficiency_working": coordinator.working_efficiency(),
-            "efficiency_source": "prior" if len(samples) < EFFICIENCY_MIN_SAMPLES else "calibrated",
+            "efficiency_source": "prior" if len(samples) < EFFICIENCY_MIN_SAMPLES else "learned",
             "max_working": prior * EFFICIENCY_MAX_GAIN,
             "sample_count": len(samples),
             "samples": list(samples),

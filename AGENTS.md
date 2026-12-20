@@ -18,7 +18,7 @@ measure itself — the energy through OUR plug — starting from the last
 trusted reading: `start_soc + energy since then × efficiency / capacity`.
 Live telemetry, when it arrives, only moves the starting point.
 
-The decision core is three small machines, each owning one question, and
+The decision core is four small machines, each owning one question, and
 a `step()` that composes them:
 
 - **window** (`window.py`) — which occurrence of the window are we in, and
@@ -28,6 +28,9 @@ a `step()` that composes them:
   reading plus metered energy since; rebased by every newer reading.
 - **plug** (`plug.py`) — what is the switch doing, did *we* cause its last
   change or did a person, and is a stall power cycle in progress.
+- **learn** (`learn.py`) — how much charge does each kWh really buy:
+  measures each whole charge (start level, energy, end level) and keeps the
+  samples `estimate.working_efficiency` turns into the efficiency in use.
 
 ## The asymmetry behind every default
 
@@ -42,15 +45,16 @@ existing code picks. It is not arbitrary.
 
 | Path | Owns | HA/third-party imports |
 |---|---|---|
-| `custom_components/ev_plug_charging/models.py` | Frozen dataclasses: `CoreState` (= `WindowState` + `EstimateState` + `PlugState` + a few counters), `Inputs`, `Decision`, `Reading`. | None |
+| `custom_components/ev_plug_charging/models.py` | Frozen dataclasses: `CoreState` (= `WindowState` + `EstimateState` + `PlugState` + `LearnState` + a few counters), `Inputs`, `Decision`, `Reading`. | None |
 | `custom_components/ev_plug_charging/core.py` | `step(state, inputs) -> (state, Decision)`: the priority ladder, the stall supervisor, notifications. The decision core. | None |
 | `custom_components/ev_plug_charging/window.py` | Locating the window occurrence (`locate`, edges authoritative) and its lifecycle (`advance`, `mark_done`). | None |
-| `custom_components/ev_plug_charging/estimate.py` | Energy accounting, readings, the estimate itself, and bounded efficiency calibration. | None |
+| `custom_components/ev_plug_charging/estimate.py` | Energy accounting, readings, the estimate itself, and the bounded working efficiency. | None |
+| `custom_components/ev_plug_charging/learn.py` | Efficiency learning from whole charges: start level, energy, end level (telemetry, or the answer to the end-of-charge question), and the deviation record. | None |
 | `custom_components/ev_plug_charging/plug.py` | Tri-state observation, ours-vs-a-person attribution, command de-duplication. | None |
 | `custom_components/ev_plug_charging/source.py` | `TelemetrySnapshot`, and the shared freshness clock (`derive_freshness`) every source delegates to. | None |
 | `custom_components/ev_plug_charging/store.py` | Persisted state across restarts (`Store`-backed, but the shape itself is plain data). | None |
 | `custom_components/ev_plug_charging/aux_battery.py` | The 12 V resting-sample ring buffer and health bands. | None |
-| `custom_components/ev_plug_charging/prompt.py` | The confirm-start-SoC question as plain data (`soc_prompt`) and the parsing of its answer (`parse_soc_action`, `parse_soc_reply`). | None |
+| `custom_components/ev_plug_charging/prompt.py` | The start-SoC and end-of-charge questions as plain data (`soc_prompt`, `end_soc_prompt`) and the parsing of their answers (`parse_soc_action`, `parse_soc_reply`). | None |
 | `custom_components/ev_plug_charging/sources/` | `TelemetrySource` ABC (`base.py`), the registry (`__init__.py`), each concrete source (`psacc.py`, `manual.py` -- no telemetry at all). | Deferred |
 | `custom_components/ev_plug_charging/coordinator.py` | `DataUpdateCoordinator` subclass: fetches, then reads the clock, gathers inputs, calls `step()` once per tick under a lock, actuates, persists, dispatches. A funnel — not where decisions are made. | Yes |
 | `custom_components/ev_plug_charging/config_flow.py` | Setup wizard (source → source settings → plug → advanced) and options flow. | Yes |
@@ -58,16 +62,17 @@ existing code picks. It is not arbitrary.
 | `custom_components/ev_plug_charging/{notify,repairs,diagnostics,services}.py` | Event dispatch, Repairs, the diagnostics download, the services. | Yes |
 | `custom_components/ev_plug_charging/logbook.py` | Describes `EVENT_PLUG_COMMANDED` for Home Assistant's logbook -- an integration platform, discovered via `manifest.json`'s `after_dependencies`, not an entity platform. | Yes |
 | `custom_components/ev_plug_charging/__init__.py` | `async_setup_entry`, `async_migrate_entry`, platform wiring. | Deferred |
-| `tests/test_features.py` (+ `feature_harness.py`) | R1–R18: whole nights against real Home Assistant, a simulated car, plug and PSACC. The acceptance gate. | Yes |
+| `tests/test_features.py` (+ `feature_harness.py`) | R1–R19: whole nights against real Home Assistant, a simulated car, plug and PSACC. The acceptance gate. | Yes |
 | `tests/test_step.py` | `core.step()`: the window invariant over a grid, the stall supervisor, completion and close. | None |
-| `tests/test_machines.py` | The three machines and the store codec, each on its own. | None |
+| `tests/test_machines.py` | The window, estimate and plug machines and the store codec, each on its own. | None |
+| `tests/test_learn.py` | The learning machine on its own. | None |
 | `tests/test_requirements.py` | Index from every core requirement to the test that pins it, plus the tests for ones that had none. | None |
 | `tests/test_*.py` (most others) | Unit tests for the pure core. | None |
 | `tests/test_integration_setup.py` | Config flow, coordinator, entity platforms against real Home Assistant. | Yes |
 | `tests/test_dashboard_examples.py` | Parses `dashboard*.yaml` and the platform modules; fails if a dashboard entity ID doesn't match an entity this integration actually creates. | None |
 
 **"None" above is a tested property, not a description.** `models.py`,
-`core.py`, `window.py`, `estimate.py`, `plug.py`, `source.py`, `store.py`,
+`core.py`, `window.py`, `estimate.py`, `plug.py`, `learn.py`, `source.py`, `store.py`,
 `aux_battery.py` and `prompt.py` must import nothing from `homeassistant` and nothing
 third-party. That is what lets the decision core be unit-tested with Home
 Assistant not even installed. `sources/psacc.py` and `__init__.py` need
@@ -130,14 +135,22 @@ HA/`aiohttp` types but defer those imports into function bodies (with
   start a charge, advance the estimate, or complete one on its own
   (R15: this happened -- a stale API status turned an empty charge window
   into a false "charge complete" five minutes after it opened).
-- **Calibration may only make the estimate slower, never faster than the
-  prior allows:** `estimate.working_efficiency` is the median of the last
-  samples × 0.95, capped at the configured efficiency × `EFFICIENCY_MAX_GAIN`
-  (1.20). A fast-biased estimate stops a charge short of what was asked —
-  this has happened, 26 points short — and the cap is why it can't again.
-  A sample is one pair of telemetry readings at least
-  `EFFICIENCY_MIN_SOC_GAIN` points and 1 kWh apart in the same occurrence,
-  recorded once.
+- **Learning may only make the estimate slower, never faster than the
+  prior allows:** `estimate.working_efficiency` is the prior until
+  `EFFICIENCY_MIN_SAMPLES` charges, then the median of the last samples ×
+  0.95, capped at the prior × `EFFICIENCY_MAX_GAIN` (1.20). A fast-biased
+  estimate stops a charge short of what was asked — this has happened, 26
+  points short — and the cap is why it can't again.
+- **One whole charge, one sample** (`learn.py`). The start is the
+  estimate's starting reading when current begins (only if it isn't
+  stale); the end is a telemetry reading after the charge (within
+  `END_READING_MAX_AGE_SECONDS`), or, for a typed-in start with no
+  telemetry, **only an answer to the end-of-charge push**
+  (`EVENT_END_SOC_REQUESTED`, sent once at window close), for that
+  occurrence and within `END_ANSWER_MAX_AGE_SECONDS`. A level typed into
+  the number entity never ends a charge: it may come after driving.
+  A pause shorter than `DRIVE_GAP_MIN_SECONDS` is the same charge. Every
+  measured charge is recorded for the deviation sensor, learned or not.
 - **A car that stops drawing mid-charge is power-cycled, then left
   alone.** After `STALL_FIRST_SECONDS` without current, the plug goes off
   for `STALL_OFF_SECONDS` and back on; once more after
@@ -160,7 +173,7 @@ HA/`aiohttp` types but defer those imports into function bodies (with
   (`core.charging_status()`, shown as `sensor.*_charging_status`) puts
   the reason and what the plug is physically doing into words. A new
   `reason` needs a status that says something specific.
-- **`tests/test_features.py` (R1–R18) is the acceptance gate** for any
+- **`tests/test_features.py` (R1–R19) is the acceptance gate** for any
   change to the core or the coordinator. Each scenario runs a whole night
   through real Home Assistant — restarts, slow polls and a dead cloud
   included. Every one is a real failure that already happened once. A

@@ -58,6 +58,7 @@ from .const import (
     DOMAIN,
     EVENT_MOBILE_APP_NOTIFICATION_ACTION,
     SOC_ACTION_CONFIRM,
+    SOC_ACTION_END,
     STORE_KEY_TEMPLATE,
     STORE_VERSION,
     SUPPLY_VOLTAGE_V,
@@ -67,6 +68,7 @@ from .models import (
     CoreState,
     Decision,
     Inputs,
+    LearnPhase,
     PlugAction,
     PlugObserved,
     Reading,
@@ -120,6 +122,9 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._telemetry: Optional[source_mod.TelemetrySnapshot] = None
         self._source: Optional[TelemetrySource] = None
         self._manual: Optional[Reading] = None
+        # an answer to the end-of-charge question, until learn.py is done with it
+        self._end_answer: Optional[Reading] = None
+        self._end_answer_window_id: Optional[str] = None
         self._lock = asyncio.Lock()
         self._unsub_listeners: list[Any] = []
         self._unsub_window_open: Optional[Any] = None
@@ -188,8 +193,12 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def working_efficiency(self) -> float:
         return est_mod.working_efficiency(
-            self._state.estimate.efficiency_samples, self._efficiency_prior
+            self._state.learn.samples, self._efficiency_prior
         )
+
+    @property
+    def efficiency_prior(self) -> float:
+        return self._efficiency_prior
 
     def minutes_per_percent(self) -> float:
         """Display only: how long one percent takes at the configured
@@ -280,13 +289,16 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @callback
     def _on_notification_action(self, event: Event) -> None:
-        """An answer to the start-SoC question. Only answers for THIS entry
-        and the occurrence still open are taken."""
+        """An answer to the start-SoC question (only for THIS entry and the
+        occurrence still open), or to the end-of-charge question."""
         parsed = parse_soc_action(event.data.get("action"))
         if parsed is None:
             return
         prefix, entry_id, window_id = parsed
         if entry_id != self.entry.entry_id:
+            return
+        if prefix == SOC_ACTION_END:
+            self._on_end_answer(event.data.get("reply_text"), window_id)
             return
         decision = self.last_decision
         if decision is None or not decision.in_window or decision.occurrence_id != window_id:
@@ -312,6 +324,20 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             window_open_at=ws.occurrence or now,
         )
         self.hass.async_create_task(self.async_set_manual_soc(soc, at))
+
+    def _on_end_answer(self, reply: Any, window_id: str) -> None:
+        """What the car showed after the charge. Being the newest level, it
+        rebases the estimate whenever it comes; it teaches the efficiency
+        (learn.py) only if it answers the question still open, for that
+        occurrence and in time."""
+        soc = parse_soc_reply(reply)
+        if soc is None:
+            _LOGGER.warning("End-of-charge answer %r is not a state of charge 0-100; ignored", reply)
+            return
+        now = dt_util.now()
+        self._end_answer = Reading(soc, now)
+        self._end_answer_window_id = window_id
+        self.hass.async_create_task(self.async_set_manual_soc(soc, now))
 
     # ----------------------------------------------------------------- ticks
 
@@ -342,6 +368,12 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._manual.at <= state.estimate.start_at
             ):
                 self._manual = None  # consumed, or superseded by newer telemetry
+            if self._end_answer is not None and (
+                state.learn.phase is LearnPhase.IDLE
+                or self._end_answer_window_id != state.learn.asked_window_id
+            ):
+                # used, or not an answer to the question still open
+                self._end_answer = self._end_answer_window_id = None
             self._count_energy(state.estimate.energy_kwh - prev.estimate.energy_kwh)
             state, aux_reading, aux_events = aux_battery.advance_aux_battery(
                 state,
@@ -420,6 +452,8 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             car_charge_finished=t is not None and t.car_charge_finished,
             plugged=t.plugged if t else None,
             manual=self._manual,
+            end_answer=self._end_answer,
+            end_answer_window_id=self._end_answer_window_id,
             plug=self._plug_observed(),
             plug_power_w=self._float_state(self._plug_power_entity_id),
             plug_temp_c=self._float_state(opt.get(CONF_PLUG_TEMP_SENSOR, data.get(CONF_PLUG_TEMP_SENSOR))),

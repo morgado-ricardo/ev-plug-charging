@@ -32,7 +32,7 @@ PLATFORMS = [
 # forward unchanged as the new prior.
 # v5 drops CONF_RESCUE_REFRESH_ENABLED: the rescue wakeup it switched on was
 # removed, so the key is dead weight in older entries.
-CONFIG_VERSION = 5
+CONFIG_VERSION = 6
 
 # --- Telemetry sources -------------------------------------------------------
 # The state-of-charge provider is pluggable: `sources/` holds one module per
@@ -94,14 +94,15 @@ DEFAULT_BATTERY_CAPACITY_KWH = 50.0
 DEFAULT_CHARGE_POWER_KW = 1.84
 DEFAULT_CHARGE_CURRENT_A = 8.0
 DEFAULT_CHARGE_EFFICIENCY = 0.82
-# Deliberately LOWER than DEFAULT_CHARGE_EFFICIENCY (0.82) was -- this is
-# now safe to ship pessimistic, because the self-calibration in
-# estimate.py exists to correct it back up (bounded by EFFICIENCY_MAX_GAIN)
-# for anyone whose real setup beats it. A migrated entry is NOT affected:
-# async_migrate_entry carries its OLD tuned 0.82 forward into
-# CONF_EFFICIENCY_PRIOR unchanged -- this constant is the fresh-install
-# fallback only.
-DEFAULT_EFFICIENCY_PRIOR = 0.75
+# Where the estimate starts until learn.py has measured whole charges.
+# Measured whole charges on a home socket come out around 0.94 relative to
+# the usable capacity, so 0.90 is still a little pessimistic: an error makes
+# a charge run slightly past target, never stop short. async_migrate_entry
+# (v6) moves an entry still on an earlier shipped default (0.82, 0.75) here;
+# a value someone chose is kept.
+DEFAULT_EFFICIENCY_PRIOR = 0.90
+# Earlier shipped defaults, replaced by DEFAULT_EFFICIENCY_PRIOR on upgrade.
+LEGACY_EFFICIENCY_PRIORS = (0.82, 0.75)
 SUPPLY_VOLTAGE_V = 230.0
 DEFAULT_POLL_INTERVAL_SECONDS = 120
 MIN_POLL_INTERVAL_SECONDS = 60
@@ -176,17 +177,17 @@ COMMAND_REPEAT_SECONDS = 60
 # Overheat cutoff hysteresis, to avoid oscillating re-notify once cut.
 OVERHEAT_HYSTERESIS_C = 5.0
 
-# Efficiency self-calibration -- see estimate.py. One sample per pair of
-# telemetry readings at least EFFICIENCY_MIN_SOC_GAIN points and
-# EFFICIENCY_MIN_ENERGY_KWH apart within one window occurrence.
+# Efficiency learning -- see learn.py. One sample per whole charge: the
+# level it started from, the level it ended at, and the energy between.
 EFFICIENCY_MIN_SAMPLES = 3
 EFFICIENCY_SAMPLE_WINDOW = 5
-# A measurement outside this band is treated as a bad reading (a
-# mis-scaled sensor, a wrong capacity), not a real efficiency -- rejected
-# outright, never clamped into range. 0.95 is already an implausibly good
-# AC->battery conversion for a granny-cable/EVSE setup.
+# A measurement outside this band is treated as a bad reading, not a real
+# efficiency -- rejected outright, never clamped into range. The upper bound
+# is above 1.0 on purpose: the factor is "% per kWh relative to the
+# configured capacity", so it also absorbs a capacity that is a little too
+# high (the car's 0-100 % may cover less than the nominal usable figure).
 EFFICIENCY_MIN_PLAUSIBLE = 0.50
-EFFICIENCY_MAX_PLAUSIBLE = 0.95
+EFFICIENCY_MAX_PLAUSIBLE = 1.05
 # Applied to the aggregated (median) measurement before it's used, on top
 # of -- not instead of -- EFFICIENCY_MAX_GAIN below.
 EFFICIENCY_DERATE = 0.95
@@ -196,8 +197,20 @@ EFFICIENCY_DERATE = 0.95
 EFFICIENCY_MAX_GAIN = 1.20
 # Below this paired energy delta, sensor quantisation dominates.
 EFFICIENCY_MIN_ENERGY_KWH = 1.0
-# Telemetry SoC is whole percent: a pair closer than this is mostly rounding.
+# Readings are whole percent: a charge smaller than this is mostly rounding.
 EFFICIENCY_MIN_SOC_GAIN = 10.0
+# A charge that ends this close to full may have been cut short by the car
+# itself, so its energy says little about efficiency.
+EFFICIENCY_MAX_END_SOC = 99.0
+# Current stopped this long: the charge has ended (a stall cycle is shorter).
+CHARGE_END_SETTLE_SECONDS = 5 * 60
+# A telemetry reading counts as a charge's end level only this long after
+# current last flowed; later, the car may have been driven.
+END_READING_MAX_AGE_SECONDS = 6 * 3600
+# An answer to the end-of-charge question counts only this long after the
+# question was sent: later, the car may have been driven before the person
+# read it. Long enough to answer over breakfast.
+END_ANSWER_MAX_AGE_SECONDS = 3 * 3600
 
 # 12V auxiliary-battery health -- see aux_battery.py for the bands.
 AUX_BATTERY_HEALTHY_THRESHOLD = 70.0
@@ -221,6 +234,9 @@ EVENT_EVSE_NO_POWER = f"{DOMAIN}_evse_no_power"
 EVENT_SOC_FULL = f"{DOMAIN}_soc_full"
 # The car stopped drawing and two power cycles did not bring it back.
 EVENT_CHARGE_STALLED = f"{DOMAIN}_charge_stalled"
+# The window closed on a charge that started from a typed-in level and no
+# telemetry reported where it ended: what does the car show? (learn.py)
+EVENT_END_SOC_REQUESTED = f"{DOMAIN}_end_soc_requested"
 # Smart mode started on the last reading of an unreachable source and is
 # asking whether it still holds (an FYI with answer buttons).
 EVENT_RESTART_RECONCILED_OFF = f"{DOMAIN}_restart_reconciled_off"
@@ -264,6 +280,11 @@ SERVICE_SET_SOC = "set_soc"
 SOC_ACTION_CONFIRM = "EVPC_SOC_CONFIRM"
 SOC_ACTION_SET = "EVPC_SOC_SET"
 SOC_PROMPT_TAG = "ev-plug-charging-soc"
+# The end-of-charge question (EVENT_END_SOC_REQUESTED). Only an answer to it
+# counts as a charge's end level for learning: a level typed into the number
+# entity may come after driving.
+SOC_ACTION_END = "EVPC_SOC_END"
+END_SOC_PROMPT_TAG = "ev-plug-charging-end-soc"
 # Home Assistant companion app's event for a tapped notification action.
 EVENT_MOBILE_APP_NOTIFICATION_ACTION = "mobile_app_notification_action"
 

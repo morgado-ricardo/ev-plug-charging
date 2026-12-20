@@ -1,6 +1,7 @@
 """refresh_source -- asks the source to wake the car for a fresh reading,
-and reset_rate_learning -- forgets the calibrated charge efficiency after a
-capacity or vehicle change makes it wrong."""
+and reset_rate_learning -- forgets the charge efficiency learned from past
+charges (learn.py), going back to the starting value, after a capacity or
+vehicle change or a run of wrong readings makes it wrong."""
 from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity
@@ -50,7 +51,7 @@ class ResetRateLearningButton(EvPlugChargingEntity, ButtonEntity):
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator: EvPlugChargingCoordinator, entry: ConfigEntry) -> None:
-        super().__init__(coordinator, entry, "reset_rate_learning", "Reset rate learning")
+        super().__init__(coordinator, entry, "reset_rate_learning", "Reset learned efficiency")
 
     async def async_press(self) -> None:
         await self.coordinator.async_update_state(core.reset_learning)

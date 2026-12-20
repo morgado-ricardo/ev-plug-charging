@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Optional
 
-from .const import SOC_ACTION_CONFIRM, SOC_ACTION_SET
+from .const import SOC_ACTION_CONFIRM, SOC_ACTION_END, SOC_ACTION_SET
 
 
 def soc_prompt(
@@ -87,6 +87,38 @@ def soc_prompt(
     }
 
 
+def end_soc_prompt(data: Any, entry_id: str) -> dict[str, Any]:
+    """The end-of-charge question (learn.py, EVENT_END_SOC_REQUESTED): the
+    charge started from a typed-in level and nothing reported where it
+    ended. Only a typed answer -- the car's own number -- is offered: a
+    "yes" to the estimate would teach the estimate what it already thinks.
+    """
+    window_id = data.get("window_id") or "-"
+    estimate = data.get("projected_soc")
+    head = (
+        f"Charge window closed. The estimate is {estimate:g}%."
+        if isinstance(estimate, (int, float))
+        else "Charge window closed."
+    )
+    ask = "What does the car show? Your answer teaches the charge efficiency."
+    return {
+        "message": f"{head} {ask}",
+        "actions": [
+            {
+                "action": f"{SOC_ACTION_END}|{entry_id}|{window_id}",
+                "title": "Enter SoC",
+                "behavior": "textInput",
+                "textInputButtonTitle": "Save",
+                "textInputPlaceholder": "e.g. 52",
+            }
+        ],
+        "message_no_actions": (
+            f"{head} What does the car show? (No reply buttons on this notification target, "
+            "so it can't be answered here.)"
+        ),
+    }
+
+
 def parse_soc_reply(value: Any) -> Optional[float]:
     """A typed reply ("62", "62%", " 62,5 ") -> 62.0, or None if it isn't
     a state of charge. Free function so it is testable without HA."""
@@ -108,7 +140,7 @@ def parse_soc_action(action: Any) -> Optional[tuple[str, str, str]]:
     if not isinstance(action, str):
         return None
     prefix, _, rest = action.partition("|")
-    if prefix not in (SOC_ACTION_CONFIRM, SOC_ACTION_SET):
+    if prefix not in (SOC_ACTION_CONFIRM, SOC_ACTION_SET, SOC_ACTION_END):
         return None
     entry_id, _, window_id = rest.partition("|")
     if not entry_id or not window_id:

@@ -2,14 +2,15 @@
 core.py). Zero Home Assistant imports: this module, and everything that
 imports only from it, is unit-testable with plain pytest.
 
-The persisted state is three small, self-contained machines plus what was
-learned across nights:
+The persisted state is four small, self-contained machines:
 
 - WindowState: which window occurrence we are in, and its result.
 - EstimateState: a starting point (SoC, time, source) plus the energy the
   plug has measured since.
 - PlugState: what we last commanded, what we last observed, and the
   stall/override bookkeeping for this occurrence.
+- LearnState: the charge being measured for efficiency, and what whole
+  charges have measured so far.
 
 Each machine is advanced by a pure function of (its own state, inputs); the
 only thing that combines them is core.step().
@@ -92,6 +93,14 @@ class Result(str, Enum):
     DONE = "done"
 
 
+class LearnPhase(str, Enum):
+    """Where learn.py is in measuring one charge."""
+
+    IDLE = "idle"  # no charge being measured
+    CHARGING = "charging"  # current flowing from a known starting level
+    ENDED = "ended"  # current stopped: waiting for the level it ended at
+
+
 class Override(str, Enum):
     """A person's switch action inside the window. It wins for the rest of
     the occurrence."""
@@ -138,7 +147,7 @@ class WindowState:
 @dataclass(frozen=True)
 class EstimateState:
     """The estimate is start_soc plus the energy measured since, converted
-    with the calibrated efficiency. It is replaced only by a newer trusted
+    with the learned efficiency. It is replaced only by a newer trusted
     reading (telemetry or a person); it never moves backwards otherwise."""
 
     start_soc: Optional[float] = None
@@ -148,10 +157,6 @@ class EstimateState:
     energy_kwh: float = 0.0  # monotonic accumulator of plug energy
     last_meter_kwh: Optional[float] = None  # last raw meter value seen
     trail: tuple[tuple[datetime, float], ...] = ()  # (time, energy_kwh), recent
-    # efficiency calibration: a trusted reading earlier in this occurrence
-    calib_soc: Optional[float] = None
-    calib_energy_kwh: Optional[float] = None
-    efficiency_samples: tuple[float, ...] = ()
     # last moment current flowed through our plug, window or not
     last_charge_at: Optional[datetime] = None
     # where the last pause of DRIVE_GAP_MIN_SECONDS or more began: a reading
@@ -174,10 +179,43 @@ class PlugState:
 
 
 @dataclass(frozen=True)
+class LearnState:
+    """One charge being measured (start level, energy, end level), and the
+    efficiencies whole charges have measured. See learn.py."""
+
+    phase: LearnPhase = LearnPhase.IDLE
+    start_soc: Optional[float] = None
+    start_at: Optional[datetime] = None
+    start_source: Optional[str] = None  # "telemetry" | "manual"
+    start_energy_kwh: float = 0.0
+    last_current_at: Optional[datetime] = None
+    end_energy_kwh: float = 0.0
+    # the latest telemetry reading since the start: a candidate end level
+    cand_soc: Optional[float] = None
+    cand_at: Optional[datetime] = None
+    cand_energy_kwh: float = 0.0
+    asked: bool = False  # EVENT_END_SOC_REQUESTED sent for this charge
+    asked_at: Optional[datetime] = None
+    asked_window_id: Optional[str] = None  # the occurrence the question was about
+    samples: tuple[float, ...] = ()
+    # the last measured charge, for the deviation monitor
+    last_at: Optional[datetime] = None
+    last_start_soc: Optional[float] = None
+    last_end_soc: Optional[float] = None
+    last_predicted_soc: Optional[float] = None
+    last_energy_kwh: Optional[float] = None
+    last_efficiency_used: Optional[float] = None
+    last_implied_efficiency: Optional[float] = None
+    last_accepted: Optional[bool] = None
+    last_end_source: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class CoreState:
     window: WindowState = field(default_factory=WindowState)
     estimate: EstimateState = field(default_factory=EstimateState)
     plug: PlugState = field(default_factory=PlugState)
+    learn: LearnState = field(default_factory=LearnState)
     last_tick_at: Optional[datetime] = None
     ha_started_at: Optional[datetime] = None
     last_daily_wakeup_at: Optional[datetime] = None
@@ -233,6 +271,9 @@ class Inputs:
     daily_wakeup_time: time = time(6, 0)
     source_reports_live: bool = True
     source_supports_refresh: bool = False
+    # an answer to the end-of-charge question (learn.py), if one came in
+    end_answer: Optional[Reading] = None
+    end_answer_window_id: Optional[str] = None  # the occurrence it answers
 
 
 @dataclass(frozen=True)
