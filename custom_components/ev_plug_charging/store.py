@@ -20,6 +20,8 @@ from .models import (
     Reading,
     CoreState,
     EstimateState,
+    LearnPhase,
+    LearnState,
     Override,
     PlugAction,
     PlugObserved,
@@ -67,6 +69,7 @@ def to_dict(state: CoreState) -> dict[str, Any]:
         "window": _flat(state.window),
         "estimate": _flat(state.estimate),
         "plug": _flat(state.plug),
+        "learn": _flat(state.learn),
         "last_tick_at": _enc(state.last_tick_at),
         "ha_started_at": _enc(state.ha_started_at),
         "last_daily_wakeup_at": _enc(state.last_daily_wakeup_at),
@@ -118,11 +121,44 @@ def _estimate(d: dict[str, Any]) -> EstimateState:
         energy_kwh=float(d.get("energy_kwh", 0.0)),
         last_meter_kwh=d.get("last_meter_kwh"),
         trail=tuple(trail),
-        calib_soc=d.get("calib_soc"),
-        calib_energy_kwh=d.get("calib_energy_kwh"),
-        efficiency_samples=tuple(float(x) for x in d.get("efficiency_samples", [])),
         last_charge_at=_dt(d.get("last_charge_at")),
         drive_gap_after=_dt(d.get("drive_gap_after")),
+    )
+
+
+def _num(value: Any) -> Optional[float]:
+    try:
+        return float(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _learn(d: dict[str, Any], legacy_samples: Any = None) -> LearnState:
+    """LearnState from its dict. Saved before learn.py existed, the samples
+    lived in the estimate (legacy_samples); they carry over as they are."""
+    raw = d.get("samples", legacy_samples) or []
+    return LearnState(
+        phase=_enum(LearnPhase, d.get("phase"), LearnPhase.IDLE),
+        start_soc=_num(d.get("start_soc")),
+        start_at=_dt(d.get("start_at")),
+        start_source=d.get("start_source"),
+        start_energy_kwh=float(d.get("start_energy_kwh", 0.0)),
+        last_current_at=_dt(d.get("last_current_at")),
+        end_energy_kwh=float(d.get("end_energy_kwh", 0.0)),
+        cand_soc=_num(d.get("cand_soc")),
+        cand_at=_dt(d.get("cand_at")),
+        cand_energy_kwh=float(d.get("cand_energy_kwh", 0.0)),
+        asked=bool(d.get("asked", False)),
+        samples=tuple(float(x) for x in raw),
+        last_at=_dt(d.get("last_at")),
+        last_start_soc=_num(d.get("last_start_soc")),
+        last_end_soc=_num(d.get("last_end_soc")),
+        last_predicted_soc=_num(d.get("last_predicted_soc")),
+        last_energy_kwh=_num(d.get("last_energy_kwh")),
+        last_efficiency_used=_num(d.get("last_efficiency_used")),
+        last_implied_efficiency=_num(d.get("last_implied_efficiency")),
+        last_accepted=d.get("last_accepted"),
+        last_end_source=d.get("last_end_source"),
     )
 
 
@@ -173,17 +209,17 @@ def _from_schema_1(data: dict[str, Any]) -> CoreState:
     if data.get("prev_soc") is not None and tele_at is not None and (soc_at is None or tele_at >= soc_at):
         soc, soc_at, source = data["prev_soc"], tele_at, "telemetry"
     completed_at = _dt(data.get("charge_completed_at"))
-    estimate = EstimateState(efficiency_samples=samples, last_charge_at=completed_at)
+    estimate = EstimateState(last_charge_at=completed_at)
     if soc is not None and soc_at is not None:
         estimate = EstimateState(
             start_soc=float(soc),
             start_at=soc_at,
             start_source=source,
-            efficiency_samples=samples,
             last_charge_at=completed_at,
         )
     return CoreState(
         estimate=estimate,
+        learn=LearnState(samples=samples),
         plug=PlugState(overheat_latched=bool(data.get("overheat_latched", False))),
         last_daily_wakeup_at=_dt(data.get("last_daily_wakeup_at")),
         charge_completed_at=_dt(data.get("charge_completed_at")),
@@ -200,7 +236,8 @@ def from_dict(data: dict[str, Any] | None) -> CoreState:
         return CoreState()
     if data.get("schema") != SCHEMA:
         return _from_schema_1(data)
-    estimate = _estimate(data.get("estimate") or {})
+    estimate_d = data.get("estimate") or {}
+    estimate = _estimate(estimate_d)
     if estimate.last_charge_at is None:
         # Saved before last_charge_at existed: the last completed charge is
         # the best stand-in for when current last flowed.
@@ -209,6 +246,7 @@ def from_dict(data: dict[str, Any] | None) -> CoreState:
         window=_window(data.get("window") or {}),
         estimate=estimate,
         plug=_plug(data.get("plug") or {}),
+        learn=_learn(data.get("learn") or {}, estimate_d.get("efficiency_samples")),
         last_tick_at=_dt(data.get("last_tick_at")),
         ha_started_at=_dt(data.get("ha_started_at")),
         last_daily_wakeup_at=_dt(data.get("last_daily_wakeup_at")),

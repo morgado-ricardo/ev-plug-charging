@@ -1,6 +1,6 @@
 ---
 name: architecture
-description: Load before changing core.py, window.py, estimate.py, plug.py, the coordinator, or anything that spans layers. Explains the layer boundaries, the three machines and what each owns, why step()'s priority ladder is ordered the way it is, and the invariants a diff must not regress.
+description: Load before changing core.py, window.py, estimate.py, plug.py, learn.py, the coordinator, or anything that spans layers. Explains the layer boundaries, the three machines and what each owns, why step()'s priority ladder is ordered the way it is, and the invariants a diff must not regress.
 ---
 
 # Architecture
@@ -25,16 +25,18 @@ no clock, no I/O, never raises on a reachable input. `CoreState` is the
 whole memory of the integration; `Inputs` is a snapshot of the world at one
 tick; `Decision` is what to do (plug action, events, the reason in words).
 
-`CoreState` is three machines plus a few counters:
+`CoreState` is four machines plus a few counters:
 
 | Machine | Module | Owns | Survives |
 |---|---|---|---|
 | `WindowState` | `window.py` | Which occurrence we're in (by its open datetime), its result (PENDING → CHARGING → DONE with a reason), a person's override (OFF/ON), and one-per-occurrence notification latches. | Until the next occurrence opens. |
-| `EstimateState` | `estimate.py` | The starting reading (SoC, time, source), a monotonic energy accumulator from our plug's meter, a short (time, energy) trail, calibration samples. | Across nights. Only a newer reading rebases it. |
+| `EstimateState` | `estimate.py` | The starting reading (SoC, time, source), a monotonic energy accumulator from our plug's meter, a short (time, energy) trail. | Across nights. Only a newer reading rebases it. |
 | `PlugState` | `plug.py` | Observed state (ON/OFF/UNKNOWN), our last command and when, whether we own the current state, the stall stage, the overheat latch. | Restored with `observed=UNKNOWN`. |
+| `LearnState` | `learn.py` | The charge being measured (IDLE → CHARGING → ENDED: start level and energy, last current, a candidate telemetry end, whether the end question was sent), the efficiency samples, and the last measured charge for the deviation sensor. | Across nights. Only the reset button clears the samples. |
 
-Each machine has small, separately tested functions (`tests/test_machines.py`).
-`step()` composes them; it is the only place that knows about all three.
+Each machine has small, separately tested functions (`tests/test_machines.py`,
+`tests/test_learn.py`). `step()` composes them; it is the only place that
+knows about all four.
 
 ### Why one result per occurrence
 
@@ -109,6 +111,7 @@ from `unique_id`**. Entities push their value into `RuntimeSettings` via
 - [ ] Only a newer reading rebases the estimate; energy never decreases (R8, R11).
 - [ ] `working_efficiency ≤ prior × EFFICIENCY_MAX_GAIN` (the 26-point incident).
 - [ ] Only OUR plug's power marks a charge as drawn (R15).
-- [ ] `tests/test_features.py` passes in full — R1 through R18, with no
+- [ ] Only a telemetry reading or an answer to the end-of-charge push ends a measured charge; a typed level never does (R19).
+- [ ] `tests/test_features.py` passes in full — R1 through R19, with no
   edits to the scenarios themselves — and so does the window invariant
   in `tests/test_step.py`.

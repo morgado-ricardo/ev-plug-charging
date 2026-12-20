@@ -24,6 +24,7 @@ them; the ones that had no test of their own get one below.
 | Only OUR plug's power starts / completes a charge | test_features.py R15 |
 | An unreachable source: start on the estimate, push once when current flows (asking only if stale), stop at target | test_features.py R16, R15 |
 | A stalled car is power-cycled twice, then the night is done | test_features.py R18, test_step.py |
+| Whole charges teach the efficiency; with no telemetry, one question at window close and only its answer counts | test_features.py R19, test_learn.py |
 | A restart never reads as a person switching the plug | test_features.py R18, test_machines.py |
 | Time never runs backwards; a slow poll can't cross an edge | test_features.py R18, test_step.py |
 | Timed charges the whole window, whatever the reading | test_step.py (window invariant grid) |
@@ -129,7 +130,7 @@ def test_overheat_cuts_even_when_disabled():
 # --- the pure core ----------------------------------------------------------
 
 PURE_MODULES = [
-    "models.py", "window.py", "estimate.py", "plug.py", "core.py", "source.py",
+    "models.py", "window.py", "estimate.py", "plug.py", "learn.py", "core.py", "source.py",
     "store.py", "aux_battery.py", "prompt.py", "const.py",
 ]
 

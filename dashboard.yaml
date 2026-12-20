@@ -289,8 +289,12 @@ views:
           - type: divider
           - entity: sensor.ev_minutes_per_percent
             name: Learned charge rate
-          - entity: button.ev_reset_rate_learning
-            name: Reset rate learning
+          - entity: sensor.ev_charge_efficiency
+            name: Charge efficiency
+          - entity: sensor.ev_estimate_deviation
+            name: Estimate deviation (last charge)
+          - entity: button.ev_reset_learned_efficiency
+            name: Reset learned efficiency
           - type: divider
           - entity: binary_sensor.ev_source_reachable
             name: Source reachable

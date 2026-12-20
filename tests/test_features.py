@@ -77,7 +77,7 @@ async def test_r2_healthy_night_stops_within_one_percent(world):
 
     assert len(offs(world)) == 1
     assert abs(world.car.soc - 80.0) <= 1.0
-    samples = world.coordinator.state.estimate.efficiency_samples
+    samples = world.coordinator.state.learn.samples
     assert samples and all(abs(s - 0.85) < 0.06 for s in samples)
 
 
@@ -496,3 +496,66 @@ async def test_r16_the_night_after_a_charge_with_the_car_driven_and_the_source_d
     assert len(world.events_named("charge_complete")) == 2
     started = world.events_named("charge_started")
     assert started[-1][2]["stale"] is False  # the person just said
+
+
+# --------------------------------------------------------------------------- #
+# R19: with no telemetry, whole charges on typed-in levels teach the
+# efficiency -- one question per night, at window close
+# --------------------------------------------------------------------------- #
+
+
+async def test_r19_typed_starts_and_answered_ends_teach_the_efficiency(world):
+    """PSACC is down for three nights. Each evening a person types in the
+    level; each morning the window closes with one question, and the answer
+    is the car's own number. After three such charges the efficiency in use
+    follows what they measured, and the deviation monitor reports each one."""
+    world.car = Car(soc=50.0, efficiency=0.95)
+    world.psacc = Psacc(mode="down")
+    await world.start(local(18, 20, 0), efficiency_prior=0.85)
+    entry_id = world.coordinator.entry.entry_id
+
+    for night in (18, 19, 20):
+        await world.coordinator.async_set_manual_soc(round(world.car.soc))
+        await world.run(local(night + 1, 8, 5), step=60)
+
+        asked = world.events_named("end_soc_requested")
+        assert len(asked) == night - 17
+        assert world.push_titles().count("EV - what does the car show?") == night - 17
+        push = [c for c in world.pushes if c.data["title"] == "EV - what does the car show?"][-1]
+        assert [x["action"].split("|")[0] for x in push.data["data"]["actions"]] == ["EVPC_SOC_END"]
+        world.hass.bus.async_fire(
+            "mobile_app_notification_action",
+            {
+                "action": f"EVPC_SOC_END|{entry_id}|{asked[-1][2]['window_id']}",
+                "reply_text": f"{world.car.soc:.0f}",
+            },
+        )
+        await world.run(local(night + 1, 8, 10), step=60)
+
+        deviation = world.entity("sensor", "estimate_deviation")
+        assert float(deviation.state) > 0  # the car beat the 0.85 estimate
+        assert deviation.attributes["end_soc"] == round(world.car.soc)
+        assert deviation.attributes["implied_efficiency"] == pytest.approx(0.95, abs=0.04)
+
+        world.car.soc = 50.0  # driven during the day
+        await world.run(local(night + 1, 20, 0), step=600)
+
+    efficiency = world.entity("sensor", "charge_efficiency")
+    assert len(efficiency.attributes["samples"]) == 3 and efficiency.attributes["learned"] is True
+    assert float(efficiency.state) == pytest.approx(0.95 * 0.95, abs=0.03)  # median, derated
+
+
+async def test_r19_the_reset_button_goes_back_to_the_starting_efficiency(world):
+    world.car = Car(soc=60.0, efficiency=0.95)
+    await world.start(local(18, 21, 55), efficiency_prior=0.85)
+    await world.run(local(19, 8, 5), step=60)  # a healthy night: one sample from telemetry
+    assert world.coordinator.state.learn.samples
+
+    await world.hass.services.async_call(
+        "button", "press", {"entity_id": world.entity("button", "reset_rate_learning").entity_id},
+        blocking=True,
+    )
+    await world.run(local(19, 8, 6), step=30)
+    efficiency = world.entity("sensor", "charge_efficiency")
+    assert efficiency.attributes["samples"] == [] and float(efficiency.state) == pytest.approx(0.85)
+    assert world.entity("sensor", "estimate_deviation").state in ("unknown", None)

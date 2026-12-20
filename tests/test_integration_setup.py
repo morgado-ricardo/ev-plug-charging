@@ -684,7 +684,7 @@ async def test_migrate_v3_to_v4_preserves_tuned_values(hass, aioclient_mock):
             CONF_PLUG_SWITCH: "switch.plug",
             CONF_PLUG_POWER_SENSOR: "sensor.plug_power",
             CONF_CHARGE_POWER_KW: 1.84,
-            CONF_CHARGE_EFFICIENCY: 0.82,
+            CONF_CHARGE_EFFICIENCY: 0.86,  # tuned, not a shipped default
         },
     )
     entry.add_to_hass(hass)
@@ -694,7 +694,7 @@ async def test_migrate_v3_to_v4_preserves_tuned_values(hass, aioclient_mock):
 
     assert entry.version == CONFIG_VERSION
     assert entry.options[CONF_CHARGE_CURRENT_A] == pytest.approx(8.0)
-    assert entry.data[CONF_EFFICIENCY_PRIOR] == 0.82
+    assert entry.data[CONF_EFFICIENCY_PRIOR] == 0.86
     assert CONF_CHARGE_POWER_KW not in entry.data
     assert CONF_CHARGE_POWER_KW not in entry.options
     assert CONF_CHARGE_EFFICIENCY not in entry.data
@@ -1513,4 +1513,53 @@ async def test_migrate_v4_to_v5_drops_the_rescue_refresh_option(hass, aioclient_
 
     assert entry.version == CONFIG_VERSION
     assert dict(entry.data) == data
+    assert dict(entry.options) == {CONF_CHARGE_CURRENT_A: 8.0}
+
+
+@pytest.mark.parametrize(("stored", "expected"), [(0.82, 0.90), (0.75, 0.90), (0.86, 0.86)])
+async def test_migrate_v5_to_v6_raises_a_shipped_default_efficiency_prior(
+    hass, aioclient_mock, stored, expected
+):
+    """The v5 -> v6 arm: a prior still on an earlier shipped default moves to
+    the new starting efficiency; one someone chose is left alone, and so is
+    everything else."""
+    from ev_plug_charging.const import (
+        CONF_CHARGE_CURRENT_A,
+        CONF_EFFICIENCY_PRIOR,
+        CONF_PLUG_POWER_SENSOR,
+        CONF_PLUG_SWITCH,
+        CONF_PSACC_URL,
+        CONF_SOURCE_TYPE,
+        CONF_VIN,
+        CONFIG_VERSION,
+        DOMAIN,
+        SOURCE_TYPE_PSACC,
+    )
+
+    hass.states.async_set("switch.plug", "off")
+    hass.states.async_set("sensor.plug_power", "0")
+    aioclient_mock.get(
+        "http://psacc.example/get_vehicleinfo/VF1TESTVIN?from_cache=1",
+        json=VEHICLE_INFO_RESPONSE,
+    )
+    data = {
+        CONF_SOURCE_TYPE: SOURCE_TYPE_PSACC,
+        CONF_PSACC_URL: "http://psacc.example",
+        CONF_VIN: "VF1TESTVIN",
+        CONF_PLUG_SWITCH: "switch.plug",
+        CONF_PLUG_POWER_SENSOR: "sensor.plug_power",
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=5,
+        data={**data, CONF_EFFICIENCY_PRIOR: stored},
+        options={CONF_CHARGE_CURRENT_A: 8.0},
+    )
+    entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.version == CONFIG_VERSION
+    assert dict(entry.data) == {**data, CONF_EFFICIENCY_PRIOR: expected}
     assert dict(entry.options) == {CONF_CHARGE_CURRENT_A: 8.0}
