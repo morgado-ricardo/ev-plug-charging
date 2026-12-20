@@ -359,9 +359,11 @@ and ends once current has been off for five minutes. Its end level is:
   later (or its last reading during the charge, if none comes after);
 - **without it**: your answer to one push, sent when the window closes —
   *"Charge window closed. The estimate is 48%. What does the car show?"* —
-  with a reply field. Only that answer counts: a level typed into the
-  dashboard may come after the car was driven, which would teach it
-  nonsense. The answer also corrects the estimate.
+  with a reply field. Only that answer counts, and only within three hours
+  of the question: a level typed into the dashboard, or a late answer, may
+  come after the car was driven, which would teach it nonsense. The answer
+  also corrects the estimate. Samples from the old per-window calibration
+  are dropped on upgrade, since it ran low.
 
 Charges that say little are recorded but not learned: under 10 points
 gained, ending at 99 % or more, or a result outside 0.5–1.05. (The upper

@@ -146,8 +146,9 @@ HA/`aiohttp` types but defer those imports into function bodies (with
   stale); the end is a telemetry reading after the charge (within
   `END_READING_MAX_AGE_SECONDS`), or, for a typed-in start with no
   telemetry, **only an answer to the end-of-charge push**
-  (`EVENT_END_SOC_REQUESTED`, sent once at window close). A level typed
-  into the number entity never ends a charge: it may come after driving.
+  (`EVENT_END_SOC_REQUESTED`, sent once at window close), for that
+  occurrence and within `END_ANSWER_MAX_AGE_SECONDS`. A level typed into
+  the number entity never ends a charge: it may come after driving.
   A pause shorter than `DRIVE_GAP_MIN_SECONDS` is the same charge. Every
   measured charge is recorded for the deviation sensor, learned or not.
 - **A car that stops drawing mid-charge is power-cycled, then left

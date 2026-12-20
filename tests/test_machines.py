@@ -222,18 +222,18 @@ def test_store_migrates_the_old_session_state():
     }
     state = store.from_dict(old)
     assert state.estimate.start_soc == 68.0 and state.estimate.start_source == "telemetry"
-    assert state.learn.samples == (0.91,)
+    assert state.learn.samples == ()  # the old calibration ran low: dropped
     assert state.last_telemetry == Reading(68.0, datetime(2026, 3, 4, 17, 30, tzinfo=timezone.utc))
     assert state.aux_battery_samples == (("2026-03-04", 80.0),)
     assert state.window.result is Result.PENDING
 
 
-def test_store_moves_estimate_samples_into_the_learning_machine():
+def test_store_drops_the_old_per_window_samples():
     saved = store.to_dict(CoreState())
     del saved["learn"]
     saved["estimate"]["efficiency_samples"] = [0.9447]
     saved["estimate"]["calib_soc"] = 50.0
-    assert store.from_dict(saved).learn.samples == (0.9447,)
+    assert store.from_dict(saved).learn == LearnState()
 
 
 def test_store_tolerates_garbage():

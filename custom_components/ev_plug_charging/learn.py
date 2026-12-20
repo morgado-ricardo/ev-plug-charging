@@ -13,12 +13,15 @@ is, in order:
   taken once current stopped);
 - or, when the charge started from a typed-in level and no telemetry
   reported its end, an answer to the end-of-charge question. That question
-  is pushed once, when the window closes. A level typed into the number
-  entity never counts: it may come after the car was driven.
+  is pushed once, when the window closes, and its answer counts only for
+  that occurrence and within END_ANSWER_MAX_AGE_SECONDS; after that the
+  charge is dropped unmeasured. A level typed into the number entity never
+  counts: it may come after the car was driven.
 
     IDLE --current from a fresh level--> CHARGING --stopped 5 min--> ENDED
     ENDED --end level--> sample, IDLE
-    ENDED --current again after a drive gap, or telemetry too old--> IDLE
+    ENDED --current again after a drive gap, telemetry too old, or the
+            question unanswered too long--> IDLE
     ENDED --current again within the drive gap--> CHARGING (same charge)
 
 Every measured charge also records what the estimate predicted for it, for
@@ -45,6 +48,7 @@ from .const import (
     EFFICIENCY_MIN_PLAUSIBLE,
     EFFICIENCY_MIN_SOC_GAIN,
     EFFICIENCY_SAMPLE_WINDOW,
+    END_ANSWER_MAX_AGE_SECONDS,
     END_READING_MAX_AGE_SECONDS,
     EVENT_END_SOC_REQUESTED,
     SOC_STALE_MAX_AGE_SECONDS,
@@ -70,6 +74,8 @@ def _clear_charge(ls: LearnState) -> LearnState:
         cand_at=None,
         cand_energy_kwh=0.0,
         asked=False,
+        asked_at=None,
+        asked_window_id=None,
     )
 
 
@@ -169,6 +175,7 @@ def observe(
     charging_active: bool,
     end_answer: Optional[Reading],
     efficiency: float,
+    end_answer_window_id: Optional[str] = None,
     capacity_kwh: float,
     window_closing: bool,
     estimate: Optional[float],
@@ -201,7 +208,15 @@ def observe(
         if ls.cand_at is not None and ls.cand_at >= ls.last_current_at:
             # Telemetry taken once current had stopped: the charge's end.
             return _finish_with_candidate(ls, **fin), events
-        if end_answer is not None and ls.start_source == "manual" and ls.asked:
+        if ls.asked and _since(ls.asked_at, now) > END_ANSWER_MAX_AGE_SECONDS:
+            return _clear_charge(ls), events  # unanswered in time: the car may have moved
+        if (
+            end_answer is not None
+            and ls.start_source == "manual"
+            and ls.asked
+            and end_answer_window_id == ls.asked_window_id
+            and _since(ls.asked_at, end_answer.at) <= END_ANSWER_MAX_AGE_SECONDS
+        ):
             return (
                 _finish(
                     ls,
@@ -217,7 +232,7 @@ def observe(
 
     # ---- the question ------------------------------------------------------
     if window_closing and ls.start_source == "manual" and ls.cand_soc is None and not ls.asked:
-        ls = replace(ls, asked=True)
+        ls = replace(ls, asked=True, asked_at=now, asked_window_id=window_id)
         events.append(
             Event(
                 EVENT_END_SOC_REQUESTED,

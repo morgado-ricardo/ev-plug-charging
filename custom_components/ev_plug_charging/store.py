@@ -3,10 +3,11 @@ Assistant restart. The coordinator wraps to_dict/from_dict with
 homeassistant.helpers.storage.Store; this module has zero HA imports and is
 unit-tested as plain JSON round-tripping.
 
-Schema 2 is the three-machine state. A schema-1 dict (the old SessionState)
+Schema 2 is the machines' state. A schema-1 dict (the old SessionState)
 is migrated: the last reading becomes the estimate's starting point, and the
-12V history and calibration samples carry over. Everything else in it was
-per-session bookkeeping that the new machines rebuild on their own.
+12V history carries over. Everything else in it was per-session bookkeeping
+that the new machines rebuild on their own; its efficiency samples are
+dropped (see _learn).
 """
 from __future__ import annotations
 
@@ -133,10 +134,12 @@ def _num(value: Any) -> Optional[float]:
         return None
 
 
-def _learn(d: dict[str, Any], legacy_samples: Any = None) -> LearnState:
-    """LearnState from its dict. Saved before learn.py existed, the samples
-    lived in the estimate (legacy_samples); they carry over as they are."""
-    raw = d.get("samples", legacy_samples) or []
+def _learn(d: dict[str, Any]) -> LearnState:
+    """LearnState from its dict. State saved before learn.py existed has
+    none, and its old per-window samples are deliberately dropped: that
+    calibration rejected everything above 0.95, so its samples ran low and
+    would hold an upgraded install below the new starting efficiency."""
+    raw = d.get("samples") or []
     return LearnState(
         phase=_enum(LearnPhase, d.get("phase"), LearnPhase.IDLE),
         start_soc=_num(d.get("start_soc")),
@@ -149,6 +152,8 @@ def _learn(d: dict[str, Any], legacy_samples: Any = None) -> LearnState:
         cand_at=_dt(d.get("cand_at")),
         cand_energy_kwh=float(d.get("cand_energy_kwh", 0.0)),
         asked=bool(d.get("asked", False)),
+        asked_at=_dt(d.get("asked_at")),
+        asked_window_id=d.get("asked_window_id"),
         samples=tuple(float(x) for x in raw),
         last_at=_dt(d.get("last_at")),
         last_start_soc=_num(d.get("last_start_soc")),
@@ -198,10 +203,8 @@ def _aux(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _from_schema_1(data: dict[str, Any]) -> CoreState:
-    """The old SessionState. Its efficiency buffer could hold the same
-    session many times over (a bug in the old recorder), so it is
-    de-duplicated: repeated identical values count once."""
-    samples = tuple(dict.fromkeys(float(x) for x in data.get("efficiency_samples", [])))
+    """The old SessionState. Its efficiency samples are not carried over
+    (see _learn)."""
     soc = data.get("manual_soc") if data.get("manual_soc_at") else None
     soc_at = _dt(data.get("manual_soc_at"))
     tele_at = _dt(data.get("prev_soc_changed_at"))
@@ -219,7 +222,6 @@ def _from_schema_1(data: dict[str, Any]) -> CoreState:
         )
     return CoreState(
         estimate=estimate,
-        learn=LearnState(samples=samples),
         plug=PlugState(overheat_latched=bool(data.get("overheat_latched", False))),
         last_daily_wakeup_at=_dt(data.get("last_daily_wakeup_at")),
         charge_completed_at=_dt(data.get("charge_completed_at")),
@@ -236,8 +238,7 @@ def from_dict(data: dict[str, Any] | None) -> CoreState:
         return CoreState()
     if data.get("schema") != SCHEMA:
         return _from_schema_1(data)
-    estimate_d = data.get("estimate") or {}
-    estimate = _estimate(estimate_d)
+    estimate = _estimate(data.get("estimate") or {})
     if estimate.last_charge_at is None:
         # Saved before last_charge_at existed: the last completed charge is
         # the best stand-in for when current last flowed.
@@ -246,7 +247,7 @@ def from_dict(data: dict[str, Any] | None) -> CoreState:
         window=_window(data.get("window") or {}),
         estimate=estimate,
         plug=_plug(data.get("plug") or {}),
-        learn=_learn(data.get("learn") or {}, estimate_d.get("efficiency_samples")),
+        learn=_learn(data.get("learn") or {}),
         last_tick_at=_dt(data.get("last_tick_at")),
         ha_started_at=_dt(data.get("ha_started_at")),
         last_daily_wakeup_at=_dt(data.get("last_daily_wakeup_at")),

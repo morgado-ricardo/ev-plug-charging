@@ -195,6 +195,8 @@ class LearnState:
     cand_at: Optional[datetime] = None
     cand_energy_kwh: float = 0.0
     asked: bool = False  # EVENT_END_SOC_REQUESTED sent for this charge
+    asked_at: Optional[datetime] = None
+    asked_window_id: Optional[str] = None  # the occurrence the question was about
     samples: tuple[float, ...] = ()
     # the last measured charge, for the deviation monitor
     last_at: Optional[datetime] = None
@@ -271,6 +273,7 @@ class Inputs:
     source_supports_refresh: bool = False
     # an answer to the end-of-charge question (learn.py), if one came in
     end_answer: Optional[Reading] = None
+    end_answer_window_id: Optional[str] = None  # the occurrence it answers
 
 
 @dataclass(frozen=True)

@@ -303,6 +303,7 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
         es=es,
         charging_active=charging_active,
         end_answer=inp.end_answer,
+        end_answer_window_id=inp.end_answer_window_id,
         efficiency=inp.efficiency,
         capacity_kwh=inp.capacity_kwh,
         window_closing=closing,

@@ -124,6 +124,7 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._manual: Optional[Reading] = None
         # an answer to the end-of-charge question, until learn.py is done with it
         self._end_answer: Optional[Reading] = None
+        self._end_answer_window_id: Optional[str] = None
         self._lock = asyncio.Lock()
         self._unsub_listeners: list[Any] = []
         self._unsub_window_open: Optional[Any] = None
@@ -297,7 +298,7 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if entry_id != self.entry.entry_id:
             return
         if prefix == SOC_ACTION_END:
-            self._on_end_answer(event.data.get("reply_text"))
+            self._on_end_answer(event.data.get("reply_text"), window_id)
             return
         decision = self.last_decision
         if decision is None or not decision.in_window or decision.occurrence_id != window_id:
@@ -324,17 +325,18 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self.hass.async_create_task(self.async_set_manual_soc(soc, at))
 
-    def _on_end_answer(self, reply: Any) -> None:
-        """What the car showed after the charge. It teaches the efficiency
-        (learn.py) and, being the newest level, also rebases the estimate.
-        It is taken whenever it comes: learn.py drops it if no charge is
-        waiting for it."""
+    def _on_end_answer(self, reply: Any, window_id: str) -> None:
+        """What the car showed after the charge. Being the newest level, it
+        rebases the estimate whenever it comes; it teaches the efficiency
+        (learn.py) only if it answers the question still open, for that
+        occurrence and in time."""
         soc = parse_soc_reply(reply)
         if soc is None:
             _LOGGER.warning("End-of-charge answer %r is not a state of charge 0-100; ignored", reply)
             return
         now = dt_util.now()
         self._end_answer = Reading(soc, now)
+        self._end_answer_window_id = window_id
         self.hass.async_create_task(self.async_set_manual_soc(soc, now))
 
     # ----------------------------------------------------------------- ticks
@@ -366,8 +368,12 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._manual.at <= state.estimate.start_at
             ):
                 self._manual = None  # consumed, or superseded by newer telemetry
-            if self._end_answer is not None and state.learn.phase is LearnPhase.IDLE:
-                self._end_answer = None  # used, or no charge was waiting for it
+            if self._end_answer is not None and (
+                state.learn.phase is LearnPhase.IDLE
+                or self._end_answer_window_id != state.learn.asked_window_id
+            ):
+                # used, or not an answer to the question still open
+                self._end_answer = self._end_answer_window_id = None
             self._count_energy(state.estimate.energy_kwh - prev.estimate.energy_kwh)
             state, aux_reading, aux_events = aux_battery.advance_aux_battery(
                 state,
@@ -447,6 +453,7 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             plugged=t.plugged if t else None,
             manual=self._manual,
             end_answer=self._end_answer,
+            end_answer_window_id=self._end_answer_window_id,
             plug=self._plug_observed(),
             plug_power_w=self._float_state(self._plug_power_entity_id),
             plug_temp_c=self._float_state(opt.get(CONF_PLUG_TEMP_SENSOR, data.get(CONF_PLUG_TEMP_SENSOR))),

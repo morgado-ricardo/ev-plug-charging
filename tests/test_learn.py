@@ -17,13 +17,14 @@ CAP = 51.0
 EFF = 0.82
 
 
-def obs(ls, es, now, *, charging=False, answer=None, closing=False):
+def obs(ls, es, now, *, charging=False, answer=None, closing=False, answer_window="w1"):
     return learn.observe(
         ls,
         now=now,
         es=es,
         charging_active=charging,
         end_answer=answer,
+        end_answer_window_id=answer_window if answer is not None else None,
         efficiency=EFF,
         capacity_kwh=CAP,
         window_closing=closing,
@@ -58,7 +59,7 @@ def test_a_typed_start_asks_at_close_and_learns_from_the_answer():
     ls, events = obs(ls, es, dt(23, 0) + timedelta(hours=9, minutes=1), closing=True)
     assert not events  # once
 
-    ls, _ = obs(ls, es, dt(23, 0) + timedelta(hours=10), answer=Reading(52.0, dt(9, 0)))
+    ls, _ = obs(ls, es, dt(23, 0) + timedelta(hours=10), answer=Reading(52.0, dt(23, 0) + timedelta(hours=10)))
     assert ls.phase is LearnPhase.IDLE
     assert ls.samples == (pytest.approx(27 / 100 * CAP / 14.2, abs=1e-3),)
     assert ls.last_predicted_soc == pytest.approx(25 + 14.2 * EFF / CAP * 100, abs=0.1)
@@ -72,7 +73,7 @@ def test_a_typed_level_that_is_not_the_answer_never_ends_a_charge():
     # 17:00 next day: a level typed after driving rebases the estimate...
     es = replace(es, start_soc=30.0, start_at=dt(23, 0) + timedelta(hours=18), start_energy_kwh=es.energy_kwh)
     ls, _ = obs(ls, es, dt(23, 0) + timedelta(hours=18))
-    assert ls.phase is LearnPhase.ENDED and ls.samples == ()  # ...but teaches nothing
+    assert ls.samples == () and ls.last_at is None  # ...but teaches nothing
 
 
 def test_telemetry_after_the_charge_ends_is_its_end_level():
@@ -135,8 +136,33 @@ def test_a_doubtful_charge_is_reported_but_not_learned(end_soc, kwh):
     ls, es = charged(LearnState(), typed(25.0), kwh)
     ls, _ = obs(ls, es, dt(23, 0) + timedelta(hours=2))
     ls, _ = obs(ls, es, dt(23, 0) + timedelta(hours=9), closing=True)
-    ls, _ = obs(ls, es, dt(23, 0) + timedelta(hours=10), answer=Reading(end_soc, dt(9, 0)))
+    ls, _ = obs(ls, es, dt(23, 0) + timedelta(hours=10), answer=Reading(end_soc, dt(23, 0) + timedelta(hours=10)))
     assert ls.samples == () and ls.last_accepted is False and ls.last_end_soc == end_soc
+
+
+def _asked_at_close():
+    ls, es = charged(LearnState(), typed(25.0), 14.2)
+    ls, _ = obs(ls, es, dt(23, 0) + timedelta(hours=2))
+    ls, _ = obs(ls, es, dt(23, 0) + timedelta(hours=9), closing=True)
+    assert ls.asked and ls.asked_window_id == "w1"
+    return ls, es
+
+
+def test_an_answer_for_another_window_teaches_nothing():
+    ls, es = _asked_at_close()
+    at = dt(23, 0) + timedelta(hours=10)
+    ls, _ = obs(ls, es, at, answer=Reading(52.0, at), answer_window="w0")
+    assert ls.phase is LearnPhase.ENDED and ls.samples == ()
+
+
+def test_an_answer_long_after_the_question_teaches_nothing():
+    """Answered at lunchtime: the car may have been driven since."""
+    ls, es = _asked_at_close()
+    ls, _ = obs(ls, es, dt(23, 0) + timedelta(hours=11))
+    assert ls.phase is LearnPhase.ENDED
+    late = dt(23, 0) + timedelta(hours=12, minutes=1)
+    ls, _ = obs(ls, es, late, answer=Reading(55.0, late))
+    assert ls.phase is LearnPhase.IDLE and ls.samples == () and ls.last_at is None
 
 
 def test_reset_forgets_everything():

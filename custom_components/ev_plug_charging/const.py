@@ -207,6 +207,10 @@ CHARGE_END_SETTLE_SECONDS = 5 * 60
 # A telemetry reading counts as a charge's end level only this long after
 # current last flowed; later, the car may have been driven.
 END_READING_MAX_AGE_SECONDS = 6 * 3600
+# An answer to the end-of-charge question counts only this long after the
+# question was sent: later, the car may have been driven before the person
+# read it. Long enough to answer over breakfast.
+END_ANSWER_MAX_AGE_SECONDS = 3 * 3600
 
 # 12V auxiliary-battery health -- see aux_battery.py for the bands.
 AUX_BATTERY_HEALTHY_THRESHOLD = 70.0
