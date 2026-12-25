@@ -46,6 +46,7 @@ from . import window as win_mod
 from .const import (
     BYPASS_DEBOUNCE_SECONDS,
     CHARGE_STARTED_NOTIFY_DELAY_SECONDS,
+    ESTIMATE_GAIN_ERROR,
     EVENT_BYPASS_DETECTED,
     EVENT_CHARGE_COMPLETE,
     EVENT_CHARGE_NOT_STARTED,
@@ -179,7 +180,10 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
         nonlocal ws
         if ws.result is Result.DONE:
             return
-        ws = win_mod.mark_done(ws, reason, now, estimate)
+        level = estimate
+        if level is not None and reason in ("car_finished", "stalled"):
+            level -= ESTIMATE_GAIN_ERROR * (level - es.start_soc)
+        ws = win_mod.mark_done(ws, reason, now, level)
         if event == EVENT_CHARGE_COMPLETE and ws.complete_claimed:
             event = None  # an automation owns this push (mark_completion_notified)
         if event is not None:

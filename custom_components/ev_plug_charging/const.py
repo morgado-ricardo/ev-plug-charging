@@ -156,6 +156,11 @@ DRIVE_GAP_MIN_SECONDS = 30 * 60
 # it is at least this many points below the level it was done at: the car was
 # driven. Less is estimate error or drift, and stays done.
 REOPEN_MIN_DROP_SOC = 5.0
+# When the car itself stopped the charge (finished, stalled), an estimate that
+# ran fast must not look like a drive: the car would not take the reopened
+# charge. Its level is then taken as low as this share of the gain estimated
+# since the last reading could be wrong by.
+ESTIMATE_GAIN_ERROR = 0.25
 BYPASS_DEBOUNCE_SECONDS = 300
 EVSE_NO_POWER_DWELL_SECONDS = 300
 

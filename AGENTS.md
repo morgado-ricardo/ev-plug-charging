@@ -163,8 +163,9 @@ HA/`aiohttp` types but defer those imports into function bodies (with
   `done_soc`, the level it was done at (R20 — this happened: at target when
   the window opened, driven, and left uncharged all night); a person's
   answer below target; a person switching the plug on below target, which
-  we then manage (R21); or the "Re-evaluate charge" button (R22). Less than
-  the threshold is drift and **must not** resume a charge: that is a
+  we then manage (R21); or the "Re-evaluate charge" button (R22). When the car
+  stopped itself (finished, stalled), `done_soc` allows for the estimate
+  having run fast (`ESTIMATE_GAIN_ERROR`). Less than the threshold is drift and **must not** resume a charge: that is a
   decision, not an oversight. Without the fixed reference and the
   threshold, stopping on the estimate would oscillate with telemetry.
 - **"Re-evaluate charge" never trusts "already at target".** Until a reading

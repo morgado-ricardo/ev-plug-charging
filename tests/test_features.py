@@ -774,3 +774,20 @@ async def test_r22_pressing_it_mid_charge_or_outside_the_window_changes_nothing(
     assert len(ons(world)) == 1 and len(offs(world)) == 1
     assert len(world.events_named("charge_started")) == 1
     assert len(world.events_named("charge_complete")) == 1
+
+
+async def test_r20_a_car_that_stopped_at_its_own_limit_is_not_mistaken_for_driven(world):
+    """The car stops itself at 80 % with the target at 90 %, and the estimate,
+    running fast, says 86 %. Its next reading, 80 %, is the estimate's error
+    and not a drive: the night stays done, with nothing more to say."""
+    world.car = Car(soc=50.0, capacity_kwh=30.0, efficiency=0.74, limit=80.0)
+    world.psacc = Psacc(report_every=timedelta(hours=7, minutes=30))
+    await world.start(local(18, 21, 55), target=90.0, efficiency_prior=0.90)
+    await world.run(local(19, 5, 20), step=60)
+    assert len(world.events_named("charge_complete")) == 1 and not world.plug_on
+    assert world.estimate >= 85.0
+
+    await world.run(local(19, 8, 5), step=60)
+    assert world.estimate == 80.0  # the reading did arrive
+    assert len(ons(world)) == 1 and not world.plug_on
+    assert not world.events_named("evse_no_power") and not world.events_named("window_shortfall")

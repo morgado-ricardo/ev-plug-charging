@@ -442,8 +442,9 @@ the window opened) starts a new charge, with its own pushes, when:
 
 - **the car reports it was driven:** a reading taken after the night was
   done, below target and at least 5 points under the level it was done at.
-  A point or two short is drift in the estimate and stays done; in Timed
-  mode, which has no target, only the 5-point drop counts;
+  If the car itself stopped the charge, the drop must also exceed what
+  the estimate could be wrong by. A point or two short is drift in the
+  estimate and stays done; in Timed mode, which has no target, only the 5-point drop counts;
 - **you give it a level below target** (Smart), however small the difference;
 - **you switch the plug on while the estimate is below target** (Smart). It
   manages that charge like its own: it stops at target and at the window

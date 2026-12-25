@@ -131,7 +131,7 @@ class WindowState:
     result: Result = Result.PENDING
     done_reason: Optional[str] = None
     done_at: Optional[datetime] = None
-    done_soc: Optional[float] = None  # the estimate at done_at: what a later drop is measured from
+    done_soc: Optional[float] = None  # the level at done_at that a later drop is measured from
     # "Re-evaluate charge" was pressed then: at target, ask rather than trust
     # any reading older than this
     recheck_at: Optional[datetime] = None
