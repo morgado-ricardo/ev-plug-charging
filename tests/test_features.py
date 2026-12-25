@@ -559,3 +559,235 @@ async def test_r19_the_reset_button_goes_back_to_the_starting_efficiency(world):
     efficiency = world.entity("sensor", "charge_efficiency")
     assert efficiency.attributes["samples"] == [] and float(efficiency.state) == pytest.approx(0.85)
     assert world.entity("sensor", "estimate_deviation").state in ("unknown", None)
+
+
+# --------------------------------------------------------------------------- #
+# R20: a night that is done opens again when the car turns out to need
+# charging: driven after the window opened, or a person says so
+# --------------------------------------------------------------------------- #
+
+
+def _leave(world):
+    world.car.connected = False
+
+
+def _back(world, soc):
+    world.car.soc = soc
+    world.car.connected = True
+
+
+async def test_r20_at_target_when_the_window_opens_then_driven(world):
+    """81 % at 22:00: nothing to do. Then it is driven down to 45 %, and
+    comes home at midnight. (This happened: the plug stayed off all night.)"""
+    world.car = Car(soc=81.0)
+    await world.start(local(18, 21, 55))
+    await world.run(local(18, 22, 20), step=60)
+    assert not ons(world) and world.decision.reason in ("at_target", "charged_this_window")
+
+    _leave(world)
+    for soc, minute in ((79.0, 40), (60.0, 59)):
+        world.car.soc = soc
+        await world.run(local(18, 22, minute), step=60)
+    await world.run(local(18, 23, 58), step=120)
+    assert world.plug_on  # ready for the car, silently
+    assert not world.events_named("charge_started")
+
+    _back(world, 65.0)
+    await world.run(local(19, 8, 5), step=60)
+    assert 79.0 <= world.car.soc <= 81.0
+    assert len(world.events_named("charge_started")) == 1
+    assert len(world.events_named("charge_complete")) == 1
+    assert not world.plug_on
+
+
+async def test_r20_at_target_then_a_level_is_typed_in_with_the_source_down(world):
+    world.car = Car(soc=81.0)
+    await world.start(local(18, 21, 55))
+    await world.run(local(18, 22, 20), step=60)
+    world.psacc.mode = "down"
+    world.car.soc = 70.0
+    await world.run(local(19, 0, 30), step=300)
+    assert not world.plug_on
+
+    await world.coordinator.async_set_manual_soc(70.0)
+    await world.run(local(19, 8, 5), step=60)
+    assert 79.0 <= world.car.soc <= 81.0
+    assert len(world.events_named("charge_complete")) == 1
+
+
+async def test_r20_charged_then_driven_charges_again_across_a_restart(world):
+    """Two real charges in one night, with Home Assistant restarted between
+    them: two started and two complete pushes, one session's energy, and
+    neither charge teaches a wrong efficiency."""
+    world.car = Car(soc=68.0)
+    await world.start(local(18, 21, 55))
+    await world.run(local(19, 2, 40), step=60)
+    assert len(world.events_named("charge_complete")) == 1 and not world.plug_on
+
+    await world.restart_ha()
+    assert not world.plug_on  # a restart is not evidence of anything
+    _leave(world)
+    world.car.soc = 70.0
+    await world.run(local(19, 3, 30), step=60)
+    _back(world, 70.0)
+    await world.run(local(19, 8, 5), step=60)
+
+    assert 79.0 <= world.car.soc <= 81.0 and not world.plug_on
+    assert len(world.events_named("charge_started")) == 2
+    assert len(world.events_named("charge_complete")) == 2
+    used = (12 + 10) / 100 * world.car.capacity_kwh / world.car.efficiency
+    assert float(world.entity("sensor", "session_energy").state) == pytest.approx(used, abs=0.8)
+    for sample in world.entity("sensor", "charge_efficiency").attributes["samples"]:
+        assert sample == pytest.approx(world.car.efficiency, abs=0.1)
+
+
+async def test_r20_driven_mid_charge_and_back_lower(world):
+    """Unplugged at 23:00 while charging, it looks like a stall and is given
+    up on; back at 01:00 with 15 points less, the charge goes on."""
+    world.car = Car(soc=75.0)
+    await world.start(local(18, 21, 55))
+    await world.run(local(18, 23, 0), step=60)
+    assert world.car.drawing(world.plug_on)
+    _leave(world)
+    await world.run(local(18, 23, 45), step=60)
+    assert len(world.events_named("charge_stalled")) == 1 and not world.plug_on
+
+    _back(world, 62.0)
+    await world.run(local(19, 8, 5), step=60)
+    assert 79.0 <= world.car.soc <= 81.0
+    assert len(world.events_named("charge_complete")) == 1
+
+
+async def test_r20_a_point_short_after_stopping_stays_done(world):
+    """Stopped on the estimate, then the car reports 79 %: drift, not a
+    drive. No resuming."""
+    world.car = Car(soc=70.0, efficiency=0.78)  # charges slower than estimated
+    world.psacc = Psacc(report_every=timedelta(hours=5))
+    await world.start(local(18, 21, 55))
+    await world.run(local(19, 7, 59), step=60)
+    assert 78.0 <= world.car.soc < 80.0
+    assert world.psacc.last_soc == 79
+    assert len(offs(world)) == 1 and len(ons(world)) == 1
+
+
+# --------------------------------------------------------------------------- #
+# R21: a plug switched on by hand below target is a charge like any other:
+# it stops at target, and at the window close
+# --------------------------------------------------------------------------- #
+
+
+async def test_r21_switched_on_by_hand_below_target_stops_at_target(world):
+    world.car = Car(soc=81.0)
+    await world.start(local(18, 21, 55))
+    world.car.soc = 77.0  # a short drive: under the threshold, so it stays done
+    await world.run(local(19, 0, 0), step=60)
+    assert not world.plug_on
+
+    world.set_plug_by_hand(True)
+    await world.run(local(19, 8, 5), step=60)
+    assert 79.0 <= world.car.soc <= 81.0 and not world.plug_on
+
+
+async def test_r21_switched_off_and_on_again_stops_at_the_window_close(world):
+    world.car = Car(soc=40.0)
+    await world.start(local(18, 21, 55))
+    await world.run(local(18, 23, 0), step=60)
+    world.set_plug_by_hand(False)
+    await world.run(local(18, 23, 10), step=60)
+    assert not world.plug_on
+    world.set_plug_by_hand(True)
+    await world.run(local(19, 7, 55), step=60)
+    assert world.plug_on
+    await world.run(local(19, 8, 5), step=60)
+    assert not world.plug_on
+
+
+# --------------------------------------------------------------------------- #
+# R22: "Re-evaluate charge" decides the night again from what is known now
+# --------------------------------------------------------------------------- #
+
+
+async def _press(world):
+    await world.hass.services.async_call(
+        "button", "press",
+        {"entity_id": world.entity("button", "reevaluate_charge").entity_id}, blocking=True,
+    )
+    await world.hass.async_block_till_done()
+
+
+async def test_r22_at_target_with_the_source_down_it_asks_and_the_answer_charges(world):
+    world.car = Car(soc=77.0)
+    await world.start(local(18, 21, 55))
+    await world.run(local(19, 0, 0), step=60)
+    assert len(world.events_named("charge_complete")) == 1
+    world.psacc.mode = "down"
+    world.car.soc = 70.0  # driven, unseen
+
+    await _press(world)
+    asked = world.events_named("charge_not_started")
+    assert len(asked) == 1 and not world.plug_on
+    world.hass.bus.async_fire(
+        "mobile_app_notification_action",
+        {"action": f"EVPC_SOC_SET|{world.entry.entry_id}|{asked[0][2]['window_id']}", "reply_text": "70"},
+    )
+    await world.run(local(19, 8, 0), step=60)
+    assert 79.0 <= world.car.soc <= 81.0
+    assert len(world.events_named("charge_complete")) == 2
+    assert len(world.events_named("charge_not_started")) == 1
+
+
+async def test_r22_a_raised_target_and_a_stalled_car(world):
+    """Two nights' worth of reasons to press it, one after the other."""
+    world.car = Car(soc=78.0)
+    await world.start(local(18, 21, 55))
+    await world.run(local(18, 23, 30), step=60)
+    assert len(world.events_named("charge_complete")) == 1
+
+    world.coordinator.request_settings_update(target_soc=85.0)
+    await world.run(local(18, 23, 40), step=60)
+    assert not world.plug_on  # raising the target alone reopens nothing
+    await _press(world)
+    await world.run(local(18, 23, 50), step=60)
+    assert world.car.drawing(world.plug_on)
+
+    world.car.accepting = False
+    await world.run(local(19, 0, 30), step=60)
+    assert len(world.events_named("charge_stalled")) == 1 and not world.plug_on
+    world.car.accepting = True
+    await _press(world)
+    await world.run(local(19, 8, 0), step=60)
+    assert 84.0 <= world.car.soc <= 86.0
+
+
+async def test_r22_pressing_it_mid_charge_or_outside_the_window_changes_nothing(world):
+    world.car = Car(soc=60.0)
+    await world.start(local(18, 21, 0))
+    await _press(world)
+    await _press(world)
+    await world.run(local(18, 21, 50), step=60)
+    assert not world.commands and not world.events
+
+    await world.run(local(18, 23, 0), step=60)
+    await _press(world)
+    await _press(world)
+    await world.run(local(19, 8, 5), step=60)
+    assert len(ons(world)) == 1 and len(offs(world)) == 1
+    assert len(world.events_named("charge_started")) == 1
+    assert len(world.events_named("charge_complete")) == 1
+
+
+async def test_r20_a_car_that_stopped_at_its_own_limit_is_not_mistaken_for_driven(world):
+    """The car stops itself at 80 % with the target at 90 %, and the estimate,
+    running fast, says 86 %. Its next reading, 80 %, is the estimate's error
+    and not a drive: the night stays done, with nothing more to say."""
+    world.car = Car(soc=50.0, capacity_kwh=30.0, efficiency=0.74, limit=80.0)
+    world.psacc = Psacc(report_every=timedelta(hours=7, minutes=30))
+    await world.start(local(18, 21, 55), target=90.0, efficiency_prior=0.90)
+    await world.run(local(19, 5, 20), step=60)
+    assert len(world.events_named("charge_complete")) == 1 and not world.plug_on
+    assert world.estimate >= 85.0
+
+    await world.run(local(19, 8, 5), step=60)
+    assert world.estimate == 80.0  # the reading did arrive
+    assert len(ons(world)) == 1 and not world.plug_on
+    assert not world.events_named("evse_no_power") and not world.events_named("window_shortfall")

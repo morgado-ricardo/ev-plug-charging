@@ -85,8 +85,9 @@ class ChargingStatus(str, Enum):
 
 class Result(str, Enum):
     """A window occurrence's result. DONE holds until the next occurrence
-    opens -- nothing inside the occurrence (a restart, a flicker, a stale
-    reading) can take it back."""
+    opens, or until window.reopen(): evidence that the car needs charging
+    after all, or a person asking. A restart, a flicker, a stale reading or
+    a point of drift can never take it back."""
 
     PENDING = "pending"
     CHARGING = "charging"
@@ -130,6 +131,10 @@ class WindowState:
     result: Result = Result.PENDING
     done_reason: Optional[str] = None
     done_at: Optional[datetime] = None
+    done_soc: Optional[float] = None  # the level at done_at that a later drop is measured from
+    # "Re-evaluate charge" was pressed then: at target, ask rather than trust
+    # any reading older than this
+    recheck_at: Optional[datetime] = None
     override: Override = Override.NONE
     # one-per-occurrence notification latches
     started_notified: bool = False
@@ -266,6 +271,7 @@ class Inputs:
     capacity_kwh: float
     efficiency: float  # working efficiency, already bounded
     ha_start_edge: bool = False
+    reevaluate: bool = False  # the "Re-evaluate charge" button, for one tick
     expected_gap_min: float = 40.0
     daily_wakeup_enabled: bool = False
     daily_wakeup_time: time = time(6, 0)

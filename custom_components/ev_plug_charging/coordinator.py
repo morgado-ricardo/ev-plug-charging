@@ -125,6 +125,7 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # an answer to the end-of-charge question, until learn.py is done with it
         self._end_answer: Optional[Reading] = None
         self._end_answer_window_id: Optional[str] = None
+        self._reevaluate = False  # the button was pressed; for the next tick
         self._lock = asyncio.Lock()
         self._unsub_listeners: list[Any] = []
         self._unsub_window_open: Optional[Any] = None
@@ -175,6 +176,12 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if decision is None or decision.soc_origin != "manual":
             return None
         return decision.soc
+
+    async def async_reevaluate(self) -> None:
+        """Decide tonight's charge again from what is known now
+        (core.step, Inputs.reevaluate). Does nothing outside the window."""
+        self._reevaluate = True
+        await self._async_evaluate_only()
 
     async def async_update_state(self, mutate) -> None:
         """Apply a service's change to the persisted state under the lock."""
@@ -426,6 +433,7 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         opt, data, settings = self.entry.options, self.entry.data, self.settings
         ha_start_edge = self._ha_start_edge_pending
         self._ha_start_edge_pending = False
+        reevaluate, self._reevaluate = self._reevaluate, False
         t = self._telemetry
         telemetry = (
             Reading(t.soc, t.soc_changed_at)
@@ -463,6 +471,7 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             capacity_kwh=self._capacity_kwh,
             efficiency=self.working_efficiency(),
             ha_start_edge=ha_start_edge,
+            reevaluate=reevaluate,
             expected_gap_min=settings.expected_gap_minutes,
             daily_wakeup_enabled=settings.daily_wakeup_enabled,
             daily_wakeup_time=settings.daily_wakeup_time,

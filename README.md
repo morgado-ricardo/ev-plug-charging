@@ -222,7 +222,8 @@ Binary sensors: `*_soc_stale`, `*_charging_bypassed`, `*_charging_active`,
 `*_plug_delivering_power`, `*_plug_overheating`, `*_in_charge_window`,
 `*_source_reachable`, `*_completion_notified`.
 
-Buttons: `*_refresh_source`, `*_reset_rate_learning` ("Reset learned
+Buttons: `*_refresh_source`, `*_reevaluate_charge` ("Re-evaluate
+charge", [below](#when-a-finished-night-starts-again)), `*_reset_rate_learning` ("Reset learned
 efficiency"; a fresh install names it `*_reset_learned_efficiency`).
 
 If your source exposes the vehicle's 12 V battery (PSACC does), four more
@@ -427,12 +428,39 @@ built from; `charge_started` adds `stale` and `projected_soc`),
 `start_soc`, `start_at`, `energy_kwh`, `window_id`),
 `aux_battery_low`, `aux_battery_critical`.
 
-`charge_complete` fires once per window occurrence: when the estimate
+`charge_complete` fires once per charge: when the estimate
 reaches target, or when the car itself reports "finished". Whatever ends
 the night — target, the car, a stall, or the window closing short — the
 occurrence is then done and stays done until the next window opens, so you
 get exactly one of `charge_complete`, `charge_stalled` or
-`window_shortfall`.
+`window_shortfall` — unless something shows the car needs charging again:
+
+### When a finished night starts again
+
+Only inside the window, a night that is done (or was already at target when
+the window opened) starts a new charge, with its own pushes, when:
+
+- **the car reports it was driven:** a reading taken after the night was
+  done, below target and at least 5 points under the level it was done at.
+  If the car itself stopped the charge, the drop must also exceed what
+  the estimate could be wrong by. A point or two short is drift in the
+  estimate and stays done; in Timed mode, which has no target, only the 5-point drop counts;
+- **you give it a level below target** (Smart), however small the difference;
+- **you switch the plug on while the estimate is below target** (Smart). It
+  manages that charge like its own: it stops at target and at the window
+  close;
+- **you press "Re-evaluate charge"** (`button.*_reevaluate_charge`). It
+  decides again from the current level, target and mode, and takes back a
+  plug you had switched by hand. Use it after raising the target, after a
+  stall, or after a short drive. If the estimate says the car is already at
+  target it doesn't take its word for it: it asks what the car shows, and
+  the answer starts the charge. It does nothing outside the window, or to a
+  charge that is already running below target.
+
+Without telemetry nothing can tell that the car was driven: type the level
+in, or press the button.
+
+The session's energy covers the whole night, both charges included.
 
 **A car that stops drawing mid-charge** (an on-board charger that gave up,
 or a remote "stop charge" from the car's cloud) is power-cycled: after 5
@@ -553,8 +581,8 @@ attribute `decision_reason`:
 |---|---|
 | `below_target` | It **is** charging — the plug should be on |
 | `below_target_unreachable` | It **is** charging, on the estimate, with the source unreachable, and has [said so](#telling-it-the-state-of-charge-yourself) |
-| `manual_off` / `manual_on` | You switched the plug during this window; it stands down until the next one opens |
-| `charged_this_window` | This window's charge is done (target, the car finished, or it stalled); `*_charging_status` says which |
+| `manual_off` / `manual_on` | You switched the plug off / on at target during this window; it stands down until the next one opens, or until you press [Re-evaluate charge](#when-a-finished-night-starts-again) |
+| `charged_this_window` | This window's charge is done (target, the car finished, or it stalled); `*_charging_status` says which, and [this](#when-a-finished-night-starts-again) is what starts another |
 | `target_reached` / `at_target` | Just reached target / was already at target when it checked |
 | `stall_power_cycle` | The car stopped drawing; the plug is off for 30 s to restart it |
 | `stalled` / `car_finished` | Gave up after two power cycles / the car reported it is finished |
@@ -592,7 +620,8 @@ into debug.
 **A person's switch wins for the rest of the window.** If you switch off a
 plug this integration turned on, it takes that as an override and stands
 down until the next window opens (`manual_off`) rather than switching it
-straight back on. It never mistakes its own command, or a plug that is
+straight back on. Switching it on again below target, or pressing
+**Re-evaluate charge**, hands it back. It never mistakes its own command, or a plug that is
 briefly `unavailable` after a restart, for you.
 
 **Download diagnostics** (above) if the log doesn't answer it — that has the
@@ -631,7 +660,7 @@ The decision core (`core.py` and its four machines `window.py`,
 plain `pytest`, with Home Assistant not installed. That's a tested property,
 not a convention.
 
-`tests/test_features.py` holds the regression scenarios (R1–R19), each
+`tests/test_features.py` holds the regression scenarios (R1–R22), each
 one a real failure that happened once, run as whole nights through a real
 Home Assistant with a simulated car, plug and PSACC. It is the acceptance
 gate for any change to the decision logic.
