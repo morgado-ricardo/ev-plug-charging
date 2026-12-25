@@ -29,7 +29,7 @@ tick; `Decision` is what to do (plug action, events, the reason in words).
 
 | Machine | Module | Owns | Survives |
 |---|---|---|---|
-| `WindowState` | `window.py` | Which occurrence we're in (by its open datetime), its result (PENDING → CHARGING → DONE with a reason), a person's override (OFF/ON), and one-per-occurrence notification latches. | Until the next occurrence opens. |
+| `WindowState` | `window.py` | Which occurrence we're in (by its open datetime), its result (PENDING → CHARGING → DONE with a reason), a person's override (OFF/ON), and one-per-occurrence notification latches. | Until the next occurrence opens; `reopen()` restarts the charge within it. |
 | `EstimateState` | `estimate.py` | The starting reading (SoC, time, source), a monotonic energy accumulator from our plug's meter, a short (time, energy) trail. | Across nights. Only a newer reading rebases it. |
 | `PlugState` | `plug.py` | Observed state (ON/OFF/UNKNOWN), our last command and when, whether we own the current state, the stall stage, the overheat latch. | Restored with `observed=UNKNOWN`. |
 | `LearnState` | `learn.py` | The charge being measured (IDLE → CHARGING → ENDED: start level and energy, last current, a candidate telemetry end, whether the end question was sent), the efficiency samples, and the last measured charge for the deviation sensor. | Across nights. Only the reset button clears the samples. |
@@ -43,7 +43,8 @@ knows about all four.
 The old design inferred "done" from timestamps and latches that each had
 their own lifetime, and they drifted apart (R17: an 08:00 completion
 blocked the 22:00 window). Now the occurrence is an explicit value. A new
-open datetime resets the result; nothing else does. A restart, a slow poll,
+open datetime resets the result; so does `window.reopen()`, on evidence
+that the car needs charging after all (R20–R22). Nothing else does. A restart, a slow poll,
 or a re-read settings value that computes the *same* occurrence keeps it —
 which is why the coordinator restores the window settings from the store
 before its first refresh.
@@ -107,11 +108,11 @@ from `unique_id`**. Entities push their value into `RuntimeSettings` via
 - [ ] Still zero HA/third-party imports in the pure core.
 - [ ] UNKNOWN never produces a plug edge (R18 restart).
 - [ ] `now` never goes backwards inside `step()` (R18 late poll).
-- [ ] Only a new occurrence resets the window result (R17, R18).
+- [ ] Only a new occurrence or `window.reopen()` resets the window result (R17, R18), and a drop under `REOPEN_MIN_DROP_SOC` never reopens (R20).
 - [ ] Only a newer reading rebases the estimate; energy never decreases (R8, R11).
 - [ ] `working_efficiency ≤ prior × EFFICIENCY_MAX_GAIN` (the 26-point incident).
 - [ ] Only OUR plug's power marks a charge as drawn (R15).
 - [ ] Only a telemetry reading or an answer to the end-of-charge push ends a measured charge; a typed level never does (R19).
-- [ ] `tests/test_features.py` passes in full — R1 through R19, with no
+- [ ] `tests/test_features.py` passes in full — R1 through R22, with no
   edits to the scenarios themselves — and so does the window invariant
   in `tests/test_step.py`.

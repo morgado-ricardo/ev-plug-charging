@@ -1,4 +1,6 @@
-"""refresh_source -- asks the source to wake the car for a fresh reading,
+"""refresh_source -- asks the source to wake the car for a fresh reading;
+reevaluate_charge -- decides tonight's charge again from what is known now
+(after driving, a raised target, a stall or a hand on the switch);
 and reset_rate_learning -- forgets the charge efficiency learned from past
 charges (learn.py), going back to the starting value, after a capacity or
 vehicle change or a run of wrong readings makes it wrong."""
@@ -21,7 +23,10 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator: EvPlugChargingCoordinator = hass.data[DOMAIN][entry.entry_id]
-    entities: list[ButtonEntity] = [ResetRateLearningButton(coordinator, entry)]
+    entities: list[ButtonEntity] = [
+        ReevaluateChargeButton(coordinator, entry),
+        ResetRateLearningButton(coordinator, entry),
+    ]
     source = coordinator.source
     if source is None or source.reports_live:
         # A source with no feed has nothing to refresh (sources/manual.py).
@@ -44,6 +49,16 @@ class RefreshSourceButton(EvPlugChargingEntity, ButtonEntity):
             except (SourceConnectionError, SourceResponseError):
                 pass
         await self.coordinator.async_request_refresh()
+
+
+class ReevaluateChargeButton(EvPlugChargingEntity, ButtonEntity):
+    _attr_icon = "mdi:ev-station"
+
+    def __init__(self, coordinator: EvPlugChargingCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "reevaluate_charge", "Re-evaluate charge")
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_reevaluate()
 
 
 class ResetRateLearningButton(EvPlugChargingEntity, ButtonEntity):

@@ -3,9 +3,12 @@ and what its result is.
 
 An occurrence is identified by the instant it opened. Everything that is
 "once per night" -- the result, a person's override, each notification --
-lives on the occurrence and is reset only when a NEW occurrence opens. A
+lives on the occurrence and is reset when a NEW occurrence opens. A
 restart, a flicker, a stale reading or a late poll cannot reset it, because
 none of them can change which occurrence `now` falls in.
+
+The one other way back is reopen(): the car was driven after the occurrence
+was done, or a person asked for charge. core.step() decides when.
 
 Zero Home Assistant imports.
 """
@@ -82,7 +85,44 @@ def advance(
     return ws, False, False
 
 
-def mark_done(ws: WindowState, reason: str, now: datetime) -> WindowState:
+def mark_done(
+    ws: WindowState, reason: str, now: datetime, soc: Optional[float] = None
+) -> WindowState:
     if ws.result is Result.DONE:
         return ws
-    return replace(ws, result=Result.DONE, done_reason=reason, done_at=now)
+    return replace(ws, result=Result.DONE, done_reason=reason, done_at=now, done_soc=soc)
+
+
+def dropped_since_done(
+    ws: WindowState, soc: Optional[float], at: Optional[datetime], min_drop: float
+) -> bool:
+    """A reading taken after the occurrence was done, far enough below the
+    level it was done at that the car must have been driven. Measured from
+    that fixed level, so a slow series of readings adds up."""
+    return (
+        ws.done_at is not None
+        and ws.done_soc is not None
+        and soc is not None
+        and at is not None
+        and at > ws.done_at
+        and soc <= ws.done_soc - min_drop
+    )
+
+
+def reopen(ws: WindowState) -> WindowState:
+    """Start this occurrence's charge over: its result, what the charge did,
+    and the pushes about it. What belongs to the whole night stays: the
+    occurrence, a person's override, the energy it opened at (so the
+    session's energy covers both charges), a claimed completion push."""
+    return replace(
+        ws,
+        result=Result.PENDING,
+        done_reason=None,
+        done_at=None,
+        done_soc=None,
+        saw_power=False,
+        charge_started_at=None,
+        charging_since=None,
+        started_notified=False,
+        evse_no_power_notified=False,
+    )

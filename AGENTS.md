@@ -23,7 +23,7 @@ a `step()` that composes them:
 
 - **window** (`window.py`) — which occurrence of the window are we in, and
   what happened in it (pending / charging / done, and why). One result per
-  occurrence, held until the next one opens.
+  occurrence, held until the next one opens or `window.reopen()`.
 - **estimate** (`estimate.py`) — where is the battery now: a starting
   reading plus metered energy since; rebased by every newer reading.
 - **plug** (`plug.py`) — what is the switch doing, did *we* cause its last
@@ -62,7 +62,7 @@ existing code picks. It is not arbitrary.
 | `custom_components/ev_plug_charging/{notify,repairs,diagnostics,services}.py` | Event dispatch, Repairs, the diagnostics download, the services. | Yes |
 | `custom_components/ev_plug_charging/logbook.py` | Describes `EVENT_PLUG_COMMANDED` for Home Assistant's logbook -- an integration platform, discovered via `manifest.json`'s `after_dependencies`, not an entity platform. | Yes |
 | `custom_components/ev_plug_charging/__init__.py` | `async_setup_entry`, `async_migrate_entry`, platform wiring. | Deferred |
-| `tests/test_features.py` (+ `feature_harness.py`) | R1–R19: whole nights against real Home Assistant, a simulated car, plug and PSACC. The acceptance gate. | Yes |
+| `tests/test_features.py` (+ `feature_harness.py`) | R1–R22: whole nights against real Home Assistant, a simulated car, plug and PSACC. The acceptance gate. | Yes |
 | `tests/test_step.py` | `core.step()`: the window invariant over a grid, the stall supervisor, completion and close. | None |
 | `tests/test_machines.py` | The window, estimate and plug machines and the store codec, each on its own. | None |
 | `tests/test_learn.py` | The learning machine on its own. | None |
@@ -157,6 +157,18 @@ HA/`aiohttp` types but defer those imports into function bodies (with
   `STALL_RETRY_SECONDS`; then the occurrence is done(`stalled`), the plug
   goes off, and the user is told once (R18). A car that never drew at all
   is not a stall: it is reported (`evse_no_power`), never cycled (R10).
+- **A done occurrence reopens only on evidence the car needs charging**
+  (`window.reopen`, decided in `step()`, inside the window only): telemetry
+  taken after it was done and `REOPEN_MIN_DROP_SOC` (5) or more below
+  `done_soc`, the level it was done at (R20 — this happened: at target when
+  the window opened, driven, and left uncharged all night); a person's
+  answer below target; a person switching the plug on below target, which
+  we then manage (R21); or the "Re-evaluate charge" button (R22). Less than
+  the threshold is drift and **must not** resume a charge: that is a
+  decision, not an oversight. Without the fixed reference and the
+  threshold, stopping on the estimate would oscillate with telemetry.
+- **"Re-evaluate charge" never trusts "already at target".** Until a reading
+  newer than the press (`recheck_at`), it asks instead.
 - **Inside the window the plug is on, unless a named reason holds:** the
   master switch is off, the plug is overheating, a person switched it off
   during this occurrence, this occurrence is done (target, the car
@@ -173,7 +185,7 @@ HA/`aiohttp` types but defer those imports into function bodies (with
   (`core.charging_status()`, shown as `sensor.*_charging_status`) puts
   the reason and what the plug is physically doing into words. A new
   `reason` needs a status that says something specific.
-- **`tests/test_features.py` (R1–R19) is the acceptance gate** for any
+- **`tests/test_features.py` (R1–R22) is the acceptance gate** for any
   change to the core or the coordinator. Each scenario runs a whole night
   through real Home Assistant — restarts, slow polls and a dead cloud
   included. Every one is a real failure that already happened once. A

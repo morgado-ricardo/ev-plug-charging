@@ -5,6 +5,7 @@ integration is tested night by night in test_features.py; these pin the
 small rules each machine is made of."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, time, timedelta, timezone
 
 import pytest
@@ -18,6 +19,7 @@ from ev_plug_charging.models import (
     EstimateState,
     LearnPhase,
     LearnState,
+    Override,
     PlugAction,
     PlugObserved,
     PlugState,
@@ -76,6 +78,23 @@ def test_occurrence_survives_everything_but_a_new_open():
     assert opened and fresh.result is Result.PENDING and fresh.energy_at_open == 5.0
     _, _, closing = win.advance(ws, dt(22, 0), False, 5.0)
     assert closing
+
+
+def test_a_drop_is_measured_from_the_level_it_was_done_at():
+    ws = win.mark_done(WindowState(occurrence=dt(22, 0), closed=False), "target_reached", dt(23, 0), 80.0)
+    later = dt(23, 30)
+    assert not win.dropped_since_done(ws, 75.1, later, 5.0)
+    assert win.dropped_since_done(ws, 75.0, later, 5.0)
+    assert not win.dropped_since_done(ws, 40.0, dt(22, 59), 5.0)  # taken before it was done
+    assert not win.dropped_since_done(replace(ws, done_soc=None), 40.0, later, 5.0)  # saved by an older version
+
+
+def test_reopening_restarts_the_charge_but_not_the_night():
+    ws = WindowState(occurrence=dt(22, 0), closed=False, result=Result.DONE, done_reason="stalled",
+                     done_at=dt(23, 0), done_soc=60.0, override=Override.OFF, started_notified=True,
+                     saw_power=True, charge_started_at=dt(22, 0), energy_at_open=7.0, complete_claimed=True)
+    assert win.reopen(ws) == WindowState(occurrence=dt(22, 0), closed=False, override=Override.OFF,
+                                            energy_at_open=7.0, complete_claimed=True)
 
 
 def test_occurrence_id_is_the_opening_date():
@@ -193,7 +212,8 @@ def test_commands_only_when_needed_and_not_repeated():
 
 def test_store_round_trip():
     state = CoreState(
-        window=WindowState(occurrence=dt(22, 0), closed=False, result=Result.DONE, done_reason="stalled"),
+        window=WindowState(occurrence=dt(22, 0), closed=False, result=Result.DONE, done_reason="stalled",
+                           done_at=dt(23, 0), done_soc=61.5, recheck_at=dt(22, 30)),
         estimate=EstimateState(start_soc=60.0, start_at=dt(18, 0), start_source="telemetry",
                                energy_kwh=3.0, trail=((dt(22, 0), 1.0),)),
         learn=LearnState(phase=LearnPhase.ENDED, start_soc=40.0, start_at=dt(18, 0), start_source="manual",

@@ -96,6 +96,8 @@ def _window(d: dict[str, Any]) -> WindowState:
         result=_enum(Result, d.get("result"), w.result),
         done_reason=d.get("done_reason"),
         done_at=_dt(d.get("done_at")),
+        done_soc=_num(d.get("done_soc")),
+        recheck_at=_dt(d.get("recheck_at")),
         override=_enum(Override, d.get("override"), w.override),
         started_notified=bool(d.get("started_notified", False)),
         not_started_notified=bool(d.get("not_started_notified", False)),

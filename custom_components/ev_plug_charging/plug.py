@@ -68,3 +68,8 @@ def command(
         replace(ps, last_command=want, last_command_at=now, owned=want is PlugAction.ON),
         want,
     )
+
+
+def clear_stall(ps: PlugState) -> PlugState:
+    """Forget the stall being timed or cycled: a new charge starts afresh."""
+    return replace(ps, no_power_since=None, stall_stage=0, cycle_off_until=None)

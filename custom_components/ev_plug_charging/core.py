@@ -19,7 +19,17 @@ plug be? The answer is a short ladder, first match wins:
 
 Notifications come only from transitions of the machines (an occurrence
 becoming done, a stall giving up, the window closing on a running charge),
-each at most once per occurrence.
+each at most once per charge.
+
+A done occurrence is reopened (window.reopen) by exactly these, and only
+inside the window:
+
+  - telemetry taken after it was done, REOPEN_MIN_DROP_SOC or more below the
+    level it was done at (and, in Smart, below target): the car was driven;
+  - Smart: a person's answer that puts the estimate below target;
+  - Smart: a person switching the plug on while the estimate is below target;
+  - the "Re-evaluate charge" button, which also hands back a plug a person
+    switched.
 
 Zero Home Assistant imports.
 """
@@ -47,6 +57,7 @@ from .const import (
     EVENT_WINDOW_SHORTFALL,
     EVSE_NO_POWER_DWELL_SECONDS,
     OVERHEAT_HYSTERESIS_C,
+    REOPEN_MIN_DROP_SOC,
     STALL_FIRST_SECONDS,
     STALL_GIVE_UP_SECONDS,
     STALL_MAX_CYCLES,
@@ -98,18 +109,59 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
     ws, opened, closing = win_mod.advance(state.window, open_at, in_window, es.energy_kwh)
     ps = state.plug
     if opened:
-        ps = replace(ps, no_power_since=None, stall_stage=0, cycle_off_until=None)
+        ps = plug_mod.clear_stall(ps)
 
-    es, _ = est_mod.take_reading(es, now, inp.telemetry, inp.manual)
+    es, rebased = est_mod.take_reading(es, now, inp.telemetry, inp.manual)
     estimate = est_mod.value(es, inp.efficiency, inp.capacity_kwh)
     smart = inp.mode is ChargeMode.SMART
     at_target = smart and estimate is not None and estimate >= inp.target_soc
+    below_target = smart and estimate is not None and estimate < inp.target_soc
 
     # ---- plug observation -----------------------------------------------------
     ps, person_edge = plug_mod.observe(ps, inp.plug, now)
     power = inp.plug_power_w
     charging_active = power is not None and power > inp.power_threshold_w
     plug_on = inp.plug is PlugObserved.ON
+
+    # ---- reopening a done occurrence ----------------------------------------
+    if in_window and ws.result is Result.DONE:
+        driven = win_mod.dropped_since_done(ws, es.start_soc, es.start_at, REOPEN_MIN_DROP_SOC)
+        # An answer counts when it arrives: one about the charge's start is
+        # dated back to it (prompt.confirm_reading_at).
+        told = rebased and es.start_source == "manual"
+        if (below_target and (driven or told)) or (not smart and driven):
+            ws, ps = win_mod.reopen(ws), plug_mod.clear_stall(ps)
+
+    if in_window and inp.reevaluate:
+        running = charging_active and ws.result is not Result.DONE and ws.override is Override.NONE
+        if at_target or not running:  # a charge already under control just carries on
+            announced = charging_active and ws.started_notified
+            ws = replace(
+                win_mod.reopen(ws),
+                override=Override.NONE,
+                started_notified=announced,
+                not_started_notified=False,
+                recheck_at=now,
+            )
+            ps = replace(plug_mod.clear_stall(ps), owned=plug_on)
+
+    if below_target and ws.recheck_at is not None:
+        ws = replace(ws, recheck_at=None)  # answered: from here target means target
+
+    # A person switching the plug inside the window wins for the occurrence.
+    if in_window and person_edge is PlugObserved.OFF:
+        ws = replace(ws, override=Override.OFF)
+    elif in_window and person_edge is PlugObserved.ON:
+        # Below target, on is what they and we want: we manage it, so it stops
+        # at target and at the window close.
+        we_want_off = not below_target and (ws.result is Result.DONE or at_target or ws.override is Override.OFF)
+        if we_want_off:
+            ws = replace(ws, override=Override.ON)
+        else:
+            if ws.result is Result.DONE:
+                ws, ps = win_mod.reopen(ws), plug_mod.clear_stall(ps)
+            ws = replace(ws, override=Override.NONE)
+            ps = replace(ps, owned=True)
 
     if in_window and charging_active:
         ws = replace(
@@ -123,22 +175,11 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
         ws = replace(ws, charging_since=None)
     es = est_mod.note_current(es, now, charging_active)
 
-    # A person switching the plug inside the window wins for the occurrence.
-    if in_window and person_edge is PlugObserved.OFF:
-        ws = replace(ws, override=Override.OFF)
-    elif in_window and person_edge is PlugObserved.ON:
-        we_want_off = ws.result is Result.DONE or at_target or ws.override is Override.OFF
-        if we_want_off:
-            ws = replace(ws, override=Override.ON)
-        else:
-            ws = replace(ws, override=Override.NONE)
-            ps = replace(ps, owned=True)  # what we wanted anyway: we manage it
-
     def done(reason: str, event: Optional[str] = None, **data) -> None:
         nonlocal ws
         if ws.result is Result.DONE:
             return
-        ws = win_mod.mark_done(ws, reason, now)
+        ws = win_mod.mark_done(ws, reason, now, estimate)
         if event == EVENT_CHARGE_COMPLETE and ws.complete_claimed:
             event = None  # an automation owns this push (mark_completion_notified)
         if event is not None:
@@ -200,7 +241,10 @@ def step(state: CoreState, inp: Inputs) -> tuple[CoreState, Decision]:
             # night would be skipped in silence. A live car reports soon
             # after the window opens; give it the same grace as a missing
             # reading before saying anything.
-            settled = _held(ws.occurrence, now) >= WINDOW_START_GRACE_SECONDS
+            settled = (
+                ws.recheck_at is not None
+                or _held(ws.occurrence, now) >= WINDOW_START_GRACE_SECONDS
+            )
             if settled and not ws.not_started_notified:
                 ws = replace(ws, not_started_notified=True)
                 events.append(
@@ -399,7 +443,9 @@ def _in_window(inp, ws, ps, estimate, at_target, now, es) -> tuple[str, Optional
         # night on one is said out loud, and an answer or a newer reading,
         # typed in at any time, starts the charge.
         stale = est_mod.is_stale(es, now, SOC_STALE_MAX_AGE_SECONDS)
-        if stale and not ws.saw_power:
+        # After "Re-evaluate charge", nothing older than the press is proof.
+        recheck = ws.recheck_at is not None and (es.start_at is None or es.start_at < ws.recheck_at)
+        if recheck or (stale and not ws.saw_power):
             return "at_target_unconfirmed", PlugAction.OFF
         return "target_reached", PlugAction.OFF
     if not inp.source_reachable and inp.source_reports_live:

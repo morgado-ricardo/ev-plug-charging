@@ -1,6 +1,6 @@
 ---
 name: testing
-description: Load before adding or changing any test, or before claiming a change is verified. Explains the two test tiers, why a green plain pytest run does not prove the HA-facing layer works, the R1-R19 acceptance gate, and the environment recipe for the real-HA suite.
+description: Load before adding or changing any test, or before claiming a change is verified. Explains the two test tiers, why a green plain pytest run does not prove the HA-facing layer works, the R1-R22 acceptance gate, and the environment recipe for the real-HA suite.
 ---
 
 # Testing
@@ -42,9 +42,9 @@ tests passed" is not informative on its own if tier 2 was skipped — say
 "101 passed, tier 2 (N tests) ran / tier 2 skipped (dependency not
 installed)" explicitly.
 
-## R1–R19 is the acceptance gate, not an ordinary regression suite
+## R1–R22 is the acceptance gate, not an ordinary regression suite
 
-`tests/test_features.py` holds the R1–R19 scenarios, each one a real failure
+`tests/test_features.py` holds the R1–R22 scenarios, each one a real failure
 that happened once on a real car. They run whole nights through real Home
 Assistant (tier 2): `tests/feature_harness.py` provides a simulated car
 (SoC, efficiency, whether it accepts current, whether a power cycle revives
@@ -52,7 +52,7 @@ it), a fake plug (switch, power, energy, temperature entities), a fake
 PSACC (live / frozen / down / slow), a frozen clock driven with `freezer`,
 and HA restarts that keep the store. Because they need tier 2, **a run
 without it has not checked the acceptance gate at all** — say so.
-Any change to the core or the coordinator must leave every one of R1–R19
+Any change to the core or the coordinator must leave every one of R1–R22
 passing. **Never edit a scenario to make a change pass** — a
 scenario failing after a change means the change regressed real behaviour;
 if a scenario is genuinely believed wrong, that is a design conversation to

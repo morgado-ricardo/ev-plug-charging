@@ -152,6 +152,10 @@ SOC_STALE_MAX_AGE_SECONDS = 12 * 3600
 # A pause in current at least this long is a chance the car was unplugged
 # and driven; a shorter one (a stall cycle, the car pausing) is not.
 DRIVE_GAP_MIN_SECONDS = 30 * 60
+# A telemetry reading taken after the occurrence was done reopens it only if
+# it is at least this many points below the level it was done at: the car was
+# driven. Less is estimate error or drift, and stays done.
+REOPEN_MIN_DROP_SOC = 5.0
 BYPASS_DEBOUNCE_SECONDS = 300
 EVSE_NO_POWER_DWELL_SECONDS = 300
 
