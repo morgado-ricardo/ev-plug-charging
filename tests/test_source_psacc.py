@@ -12,7 +12,12 @@ from datetime import datetime, timedelta, timezone
 from ev_plug_charging.const import SOURCE_TYPE_PSACC, VEHICLE_COMMANDS
 from ev_plug_charging.sources import SOURCE_LABELS, SOURCES, get_source_class
 from ev_plug_charging.sources.base import SourceError, TelemetrySource
-from ev_plug_charging.sources.psacc import PsaccSource, _vehicle_command_path, parse_vehicle_info
+from ev_plug_charging.sources.psacc import (
+    PsaccSource,
+    _vehicle_command_path,
+    is_login_expired,
+    parse_vehicle_info,
+)
 
 T0 = datetime(2026, 9, 12, 22, 0, tzinfo=timezone.utc)
 
@@ -256,3 +261,21 @@ def test_every_registered_source_declares_supported_commands_as_a_subset_of_the_
     shared vocabulary, never something brand-specific of its own."""
     for source_type, cls in SOURCES.items():
         assert cls.supported_commands <= VEHICLE_COMMANDS, source_type
+
+
+# -- expired login ----------------------------------------------------------- #
+
+
+def test_login_expired_is_read_only_from_psacc_saying_so():
+    assert is_login_expired(
+        '{"error": "PSA login expired: please log in again (Config > User config)"}'
+    )
+    # An outage, an old PSACC's HTML 500 page and junk are not a logout.
+    for body in (
+        '{"error": "vehicle status not available from the PSA api, see the log"}',
+        "<!doctype html><title>500 Internal Server Error</title>",
+        '{"error": null}',
+        '["login expired"]',
+        "",
+    ):
+        assert not is_login_expired(body), body

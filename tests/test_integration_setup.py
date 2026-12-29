@@ -436,6 +436,31 @@ async def test_config_flow_reports_an_unreachable_source(hass, aioclient_mock):
     assert result["errors"]["base"] == "invalid_response"
 
 
+async def test_config_flow_says_when_psacc_needs_a_new_login(hass, aioclient_mock):
+    from ev_plug_charging.const import (
+        CONF_PSACC_URL,
+        CONF_SOURCE_TYPE,
+        CONF_VIN,
+        DOMAIN,
+        SOURCE_TYPE_PSACC,
+    )
+
+    aioclient_mock.get(
+        "http://psacc.example/get_vehicleinfo/VF1TESTVIN?from_cache=1",
+        status=503,
+        json={"error": "PSA login expired: please log in again (Config > User config)"},
+    )
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_SOURCE_TYPE: SOURCE_TYPE_PSACC}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_PSACC_URL: "http://psacc.example", CONF_VIN: "VF1TESTVIN"},
+    )
+    assert result["errors"]["base"] == "login_expired"
+
+
 # --------------------------------------------------------------------------- #
 # Notification targets (CONF_NOTIFY_TARGETS): fan-out, isolation, the
 # legacy-service-vs-notify-entity split, and the v2 -> v3 migration.

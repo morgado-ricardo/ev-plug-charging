@@ -206,7 +206,9 @@ views:
       - type: custom:mushroom-template-card
         entity: binary_sensor.ev_soc_stale
         primary: >-
-          {% if is_state('binary_sensor.ev_soc_stale', 'on') %}Feed behind
+          {% if is_state('binary_sensor.ev_source_login_expired', 'on')
+          %}Source needs a new login {% elif
+          is_state('binary_sensor.ev_soc_stale', 'on') %}Feed behind
           schedule {% elif is_state('binary_sensor.ev_source_reachable', 'off')
           %}Source unreachable {% else %}Feed healthy{% endif %}
         secondary: >-

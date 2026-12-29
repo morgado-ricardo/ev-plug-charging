@@ -44,6 +44,9 @@ automatically inherits that check.
   entities that only describe a live feed. Like `supports_aux_battery`,
   this is a *capability* the core reads, not normalisation it does on the
   source's behalf.
+- `reports_login: bool` — `False` by default. `True` only if the source can
+  tell an expired login from any other failure, by raising
+  `SourceLoginExpired`; never guess it from an outage.
 - `from_config(session, config) -> TelemetrySource` — build an instance from
   the merged `entry.data`/`entry.options` dict.
 - `async_fetch(now, prev) -> TelemetrySnapshot` — the routine poll. Must
@@ -54,8 +57,8 @@ automatically inherits that check.
   flow setup, so a wrong URL/ID is caught during setup rather than three
   silent retries into the first poll.
 - `diagnostics() -> dict` — see identity redaction below.
-- Four error types (`SourceConnectionError`, `SourceResponseError`,
-  `SourceNoVehicleData`, and the base `SourceError`) that the coordinator and
+- Five error types (`SourceConnectionError`, `SourceResponseError`,
+  `SourceNoVehicleData`, `SourceLoginExpired`, and the base `SourceError`) that the coordinator and
   config flow already know how to handle; raise the specific one that
   matches the failure rather than a bare exception.
 

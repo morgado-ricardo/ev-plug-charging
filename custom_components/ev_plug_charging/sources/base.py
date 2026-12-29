@@ -38,6 +38,12 @@ class SourceResponseError(SourceError):
         self.status = status
 
 
+class SourceLoginExpired(SourceResponseError):
+    """The source is running, but its own login to the vehicle's cloud was
+    refused and a person has to log in to it again. Raise it only when the
+    source says exactly that: an outage must never read as a logout."""
+
+
 class SourceNoVehicleData(SourceResponseError):
     """The source is reachable and healthy, but has nothing for the vehicle
     identified in the config -- almost always a wrong vehicle ID, which is
@@ -73,6 +79,11 @@ class TelemetrySource(ABC):
     #: bypass) are not created. A capability, like the two above -- not
     #: normalisation, which stays the adapter's job.
     reports_live: bool = True
+
+    #: True for a source that can tell an expired login from any other
+    #: failure (it raises SourceLoginExpired); the login binary sensor is
+    #: created only then.
+    reports_login: bool = False
 
     #: The vehicle commands this source can execute (const.VEHICLE_COMMANDS
     #: is the full vocabulary). Empty by default -- a source with no

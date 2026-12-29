@@ -85,6 +85,7 @@ def to_dict(state: CoreState) -> dict[str, Any]:
         "aux_battery_low_since": _enc(state.aux_battery_low_since),
         "aux_battery_low_notified": state.aux_battery_low_notified,
         "aux_battery_critical_notified": state.aux_battery_critical_notified,
+        "source_login_expired": state.source_login_expired,
     }
 
 
@@ -256,5 +257,6 @@ def from_dict(data: dict[str, Any] | None) -> CoreState:
         charge_completed_at=_dt(data.get("charge_completed_at")),
         last_charge_source=_enum(ChargeSource, data.get("last_charge_source"), ChargeSource.NONE),
         last_telemetry=_reading(data.get("last_telemetry")),
+        source_login_expired=bool(data.get("source_login_expired", False)),
         **_aux(data),
     )

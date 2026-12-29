@@ -234,6 +234,10 @@ class CoreState:
     aux_battery_low_since: Optional[datetime] = None
     aux_battery_low_notified: bool = False
     aux_battery_critical_notified: bool = False
+    # The source said a person must log in to it again, and nothing has been
+    # fetched since. Persisted so a restart does not announce it twice
+    # (source.advance_login).
+    source_login_expired: bool = False
 
 
 # --------------------------------------------------------------------------- #

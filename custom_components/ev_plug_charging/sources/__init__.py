@@ -26,6 +26,7 @@ from ..const import CONF_SOURCE_TYPE, SOURCE_TYPE_NONE, SOURCE_TYPE_PSACC
 from .base import (
     SourceConnectionError,
     SourceError,
+    SourceLoginExpired,
     SourceNoVehicleData,
     SourceResponseError,
     TelemetrySource,
@@ -38,6 +39,7 @@ __all__ = [
     "SOURCE_LABELS",
     "SourceConnectionError",
     "SourceError",
+    "SourceLoginExpired",
     "SourceNoVehicleData",
     "SourceResponseError",
     "TelemetrySource",

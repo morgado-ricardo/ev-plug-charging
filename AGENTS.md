@@ -69,6 +69,7 @@ existing code picks. It is not arbitrary.
 | `tests/test_requirements.py` | Index from every core requirement to the test that pins it, plus the tests for ones that had none. | None |
 | `tests/test_*.py` (most others) | Unit tests for the pure core. | None |
 | `tests/test_integration_setup.py` | Config flow, coordinator, entity platforms against real Home Assistant. | Yes |
+| `tests/test_source_login.py` | The expired-login alert against real Home Assistant: once per logout, across a restart, cleared by a reading. | Yes |
 | `tests/test_dashboard_examples.py` | Parses `dashboard*.yaml` and the platform modules; fails if a dashboard entity ID doesn't match an entity this integration actually creates. | None |
 
 **"None" above is a tested property, not a description.** `models.py`,
@@ -182,6 +183,10 @@ HA/`aiohttp` types but defer those imports into function bodies (with
   plug off (R17). `tests/test_step.py` checks the rule over a grid; a new
   in-window "off" reason is a design conversation, not a diff to that
   test's list.
+- **An expired login is announced only when the source says so**
+  (`SourceLoginExpired`), never inferred from errors or silence: an outage
+  must not tell a person to log in. Only a successful fetch clears it, and
+  it changes no charging decision.
 - **The user can always see why.** `Decision.status`
   (`core.charging_status()`, shown as `sensor.*_charging_status`) puts
   the reason and what the plug is physically doing into words. A new

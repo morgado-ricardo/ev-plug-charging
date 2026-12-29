@@ -249,6 +249,9 @@ EVENT_END_SOC_REQUESTED = f"{DOMAIN}_end_soc_requested"
 # Smart mode started on the last reading of an unreachable source and is
 # asking whether it still holds (an FYI with answer buttons).
 EVENT_RESTART_RECONCILED_OFF = f"{DOMAIN}_restart_reconciled_off"
+# The source's own login to the vehicle's cloud was refused: only a person
+# can fix it (source.advance_login).
+EVENT_SOURCE_LOGIN_EXPIRED = f"{DOMAIN}_source_login_expired"
 EVENT_AUX_BATTERY_LOW = f"{DOMAIN}_aux_battery_low"
 EVENT_AUX_BATTERY_CRITICAL = f"{DOMAIN}_aux_battery_critical"
 
@@ -271,6 +274,7 @@ PERSISTENT_EVENTS = frozenset(
         EVENT_RESTART_RECONCILED_OFF,
         EVENT_AUX_BATTERY_LOW,
         EVENT_AUX_BATTERY_CRITICAL,
+        EVENT_SOURCE_LOGIN_EXPIRED,
     }
 )
 
@@ -294,6 +298,7 @@ SOC_PROMPT_TAG = "ev-plug-charging-soc"
 # entity may come after driving.
 SOC_ACTION_END = "EVPC_SOC_END"
 END_SOC_PROMPT_TAG = "ev-plug-charging-end-soc"
+SOURCE_LOGIN_TAG = "ev-plug-charging-login"
 # Home Assistant companion app's event for a tapped notification action.
 EVENT_MOBILE_APP_NOTIFICATION_ACTION = "mobile_app_notification_action"
 

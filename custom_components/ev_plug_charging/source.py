@@ -26,9 +26,12 @@ Zero Home Assistant imports; zero decision logic.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Optional
+
+from .const import EVENT_SOURCE_LOGIN_EXPIRED
+from .models import CoreState, Event
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,10 @@ class TelemetrySnapshot:
     # calls it "voltage"; see sources/psacc.py). None for a source that
     # doesn't expose this at all (TelemetrySource.supports_aux_battery).
     aux_battery_soc: Optional[float] = None
+    # This fetch failed because the source's own login to the vehicle's cloud
+    # was refused (SourceLoginExpired). Only a person can fix that, unlike
+    # every other reason a source is unreachable.
+    login_expired: bool = False
 
 
 def derive_freshness(
@@ -106,7 +113,9 @@ def restored_snapshot(
     )
 
 
-def unreachable_snapshot(now: datetime, prev: Optional[TelemetrySnapshot]) -> TelemetrySnapshot:
+def unreachable_snapshot(
+    now: datetime, prev: Optional[TelemetrySnapshot], login_expired: bool = False
+) -> TelemetrySnapshot:
     """A failed fetch. SoC and its freshness clock are carried forward
     unchanged -- a network hiccup must not itself manufacture staleness.
     Only source_reachable=False does, via the estimate (estimate.take_reading)."""
@@ -118,4 +127,24 @@ def unreachable_snapshot(now: datetime, prev: Optional[TelemetrySnapshot]) -> Te
         plugged=prev.plugged if prev else None,
         polled_at=now,
         source_reachable=False,
+        login_expired=login_expired,
     )
+
+
+def advance_login(
+    state: CoreState, fetched: TelemetrySnapshot
+) -> tuple[CoreState, tuple[Event, ...]]:
+    """One call per real fetch: announce an expired login once.
+
+    Only a successful fetch clears it. A timeout, or an error that does not
+    mention the login, says nothing about whether somebody logged in again,
+    so it must neither clear the flag nor announce the same logout twice.
+
+    Never pass `restored_snapshot()`: it reads as reachable without anything
+    having been fetched, and would clear the flag on every restart.
+    """
+    if fetched.source_reachable:
+        return replace(state, source_login_expired=False), ()
+    if fetched.login_expired and not state.source_login_expired:
+        return replace(state, source_login_expired=True), (Event(EVENT_SOURCE_LOGIN_EXPIRED),)
+    return state, ()

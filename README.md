@@ -220,7 +220,8 @@ estimate predicted, and the efficiency that would have explained it),
 
 Binary sensors: `*_soc_stale`, `*_charging_bypassed`, `*_charging_active`,
 `*_plug_delivering_power`, `*_plug_overheating`, `*_in_charge_window`,
-`*_source_reachable`, `*_completion_notified`.
+`*_source_reachable`, `*_source_login_expired`
+([PSACC](#when-psacc-needs-you-to-log-in-again)), `*_completion_notified`.
 
 Buttons: `*_refresh_source`, `*_reevaluate_charge` ("Re-evaluate
 charge", [below](#when-a-finished-night-starts-again)), `*_reset_rate_learning` ("Reset learned
@@ -230,7 +231,7 @@ If your source exposes the vehicle's 12 V battery (PSACC does), four more
 sensors and a binary sensor appear — see
 [12 V auxiliary battery](#12-v-auxiliary-battery). With **No telemetry**,
 the entities that only describe a live feed are not created:
-`*_soc_silence`, `*_soc_stale`, `*_source_reachable`,
+`*_soc_silence`, `*_soc_stale`, `*_source_reachable`, `*_source_login_expired`,
 `*_charging_bypassed`, the expected-report-gap number, and the refresh
 button.
 
@@ -426,7 +427,8 @@ built from; `charge_started` adds `stale` and `projected_soc`),
 `bypass_detected`, `overheat_cutoff`, `evse_no_power`,
 `end_soc_requested` (the end-of-charge question; carries `projected_soc`,
 `start_soc`, `start_at`, `energy_kwh`, `window_id`),
-`aux_battery_low`, `aux_battery_critical`.
+`aux_battery_low`, `aux_battery_critical`,
+`source_login_expired`.
 
 `charge_complete` fires once per charge: when the estimate
 reaches target, or when the car itself reports "finished". Whatever ends
@@ -473,7 +475,20 @@ isn't seated.
 `refresh_attempted` carries a `trigger` field, `"daily"`.
 
 Persistent conditions (overheat, bypass, EVSE-no-power, charge-not-started,
-restart-reconciled, both 12 V alerts) also raise a Home Assistant **Repair**.
+restart-reconciled, both 12 V alerts, an expired source login) also raise a Home Assistant **Repair**.
+
+### When PSACC needs you to log in again
+
+The car maker's cloud sometimes revokes PSACC's login, and only a person
+can log in again. When PSACC says so, `source_login_expired` is pushed once,
+a Repair stays up, and `binary_sensor.*_source_login_expired` turns on; both
+clear by themselves on the first reading after you log in. Charging is not
+affected beyond running on the last known level.
+
+This needs a PSACC version whose error for `/get_vehicleinfo` says "login
+expired". One that answers a bare HTTP 500 gives a logout and a cloud
+outage the same answer, so it only ever shows as `*_source_reachable` off.
+Nor can it be seen while PSACC goes on serving a cached reading.
 
 ### Notification targets
 

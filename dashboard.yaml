@@ -298,6 +298,8 @@ views:
           - type: divider
           - entity: binary_sensor.ev_source_reachable
             name: Source reachable
+          - entity: binary_sensor.ev_source_login_expired
+            name: Source login expired
           - entity: binary_sensor.ev_completion_notified
             name: Completion announced
           - entity: number.ev_delivering_power_threshold
