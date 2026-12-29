@@ -21,6 +21,7 @@ this was built against):
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional
@@ -46,6 +47,7 @@ from ..source import TelemetrySnapshot, derive_freshness
 from .base import (
     SourceConnectionError,
     SourceError,
+    SourceLoginExpired,
     SourceNoVehicleData,
     SourceResponseError,
     TelemetrySource,
@@ -114,6 +116,22 @@ def _vehicle_command_path(command: str, vin: str, params: Optional[dict[str, Any
     if command == VEHICLE_COMMAND_CHARGE_STOP:
         return f"/charge_now/{vin}/0"
     raise SourceError(f"PSACC does not support vehicle command {command!r}")
+
+
+def is_login_expired(body: str) -> bool:
+    """Whether an error response from PSACC says its login has expired.
+
+    PSACC versions that know the difference answer
+    `{"error": "PSA login expired: please log in again (...)"}`. Older ones
+    answer a bare HTTP 500 for a logout and a cloud outage alike; that is
+    deliberately not guessed at, so those only ever read as unreachable.
+    """
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return False
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return isinstance(error, str) and "login expired" in error.lower()
 
 
 def _parse_timestamp(value: Any) -> Optional[datetime]:
@@ -204,6 +222,7 @@ class PsaccSource(TelemetrySource):
     source_type = SOURCE_TYPE_PSACC
     supports_refresh = True
     supports_aux_battery = True
+    reports_login = True
     supported_commands = frozenset(
         {
             VEHICLE_COMMAND_WAKE,
@@ -302,6 +321,10 @@ class PsaccSource(TelemetrySource):
             async with asyncio.timeout(REQUEST_TIMEOUT_SECONDS):
                 async with self._session.get(url) as resp:
                     if resp.status >= 400:
+                        if is_login_expired(await resp.text(errors="replace")):
+                            raise SourceLoginExpired(
+                                "PSACC's login has expired", status=resp.status
+                            )
                         raise SourceResponseError(
                             f"PSACC returned HTTP {resp.status}", status=resp.status
                         )

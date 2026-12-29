@@ -40,7 +40,8 @@
     "error": {
       "cannot_connect": "Não foi possível alcançar o PSACC. Verifica o URL.",
       "no_vehicle_data": "O PSACC respondeu, mas não tem dados para este VIN.",
-      "invalid_response": "O PSACC devolveu uma resposta inesperada."
+      "invalid_response": "O PSACC devolveu uma resposta inesperada.",
+      "login_expired": "A sessão do PSACC expirou. Inicia sessão de novo na página web dele (Config > User config) e tenta outra vez."
     },
     "abort": {
       "already_configured": "Esta fonte e veículo (ou, sem telemetria, esta tomada) já estão configurados.",
@@ -92,6 +93,10 @@
     "ev_plug_charging_aux_battery_critical": {
       "title": "Bateria de 12V EV criticamente fraca",
       "description": "O estado de carga em repouso da bateria auxiliar de 12V caiu abaixo dos 30% -- suficientemente baixo para o carro poder falhar ao acordar ou arrancar em breve. Conduz durante 30+ minutos ou liga um carregador lento."
+    },
+    "ev_plug_charging_source_login_expired": {
+      "title": "A fonte de dados EV precisa de novo início de sessão",
+      "description": "A fonte do nível de bateria do carro (PSACC) já não consegue iniciar sessão na cloud do carro, por isso não chegam novas leituras. Inicia sessão de novo na página web dela (Config > User config). Até lá, o carregamento usa o último nível conhecido. Este aviso desaparece sozinho quando voltarem a chegar leituras."
     },
     "ev_plug_charging_power_mismatch": {
       "title": "Corrente de carregamento EV pode estar mal configurada",

@@ -74,7 +74,13 @@ from .models import (
     Reading,
 )
 from .prompt import confirm_reading_at, parse_soc_action, parse_soc_reply
-from .sources import SourceConnectionError, SourceResponseError, TelemetrySource, async_create_source
+from .sources import (
+    SourceConnectionError,
+    SourceLoginExpired,
+    SourceResponseError,
+    TelemetrySource,
+    async_create_source,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -354,8 +360,10 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._telemetry = await self._source.async_fetch(fetch_started, self._telemetry)
         except (SourceConnectionError, SourceResponseError) as err:
             _LOGGER.debug("Telemetry source fetch failed: %s", err)
-            self._telemetry = source_mod.unreachable_snapshot(fetch_started, self._telemetry)
-        return await self._async_evaluate()
+            self._telemetry = source_mod.unreachable_snapshot(
+                fetch_started, self._telemetry, login_expired=isinstance(err, SourceLoginExpired)
+            )
+        return await self._async_evaluate(fetched=True)
 
     async def _async_evaluate_only(
         self, window_open_edge: bool = False, window_close_edge: bool = False
@@ -364,7 +372,10 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.async_update_listeners()
 
     async def _async_evaluate(
-        self, window_open_edge: bool = False, window_close_edge: bool = False
+        self,
+        window_open_edge: bool = False,
+        window_close_edge: bool = False,
+        fetched: bool = False,
     ) -> dict[str, Any]:
         async with self._lock:
             now = dt_util.now()  # after any fetch, inside the lock
@@ -388,11 +399,18 @@ class EvPlugChargingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._telemetry.aux_battery_soc if self._telemetry else None,
                 at_rest=not decision.charging_active,
             )
+            login_events = ()
+            if fetched and self._telemetry is not None:
+                state, login_events = source_mod.advance_login(state, self._telemetry)
             self._state = state
             self.last_decision = decision
             self.last_aux_battery = aux_reading
             self._log(inputs, decision)
-            await self._act(decision, aux_events)
+            await self._act(decision, aux_events + login_events)
+            if fetched:
+                from .notify import async_sync_login_repair
+
+                async_sync_login_repair(self.hass, self.entry, state.source_login_expired)
             await self._async_save()
         return {
             "telemetry": self._telemetry,

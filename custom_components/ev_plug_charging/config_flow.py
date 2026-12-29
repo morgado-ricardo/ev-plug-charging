@@ -21,6 +21,7 @@ from homeassistant.helpers import selector
 from .sources import (
     SOURCE_LABELS,
     SourceConnectionError,
+    SourceLoginExpired,
     SourceNoVehicleData,
     SourceResponseError,
     get_source_class,
@@ -176,6 +177,7 @@ _MUTABLE_EVENTS = (
     "evse_no_power",
     "charge_stalled",
     "end_soc_requested",
+    "source_login_expired",
 )
 
 
@@ -221,6 +223,8 @@ class EvPlugChargingConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 info = await source_cls.async_validate(self.hass, user_input)
             except SourceConnectionError:
                 errors["base"] = "cannot_connect"
+            except SourceLoginExpired:
+                errors["base"] = "login_expired"
             except SourceNoVehicleData:
                 errors["base"] = "no_vehicle_data"
             except SourceResponseError:

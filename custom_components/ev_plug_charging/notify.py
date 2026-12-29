@@ -32,9 +32,11 @@ from .const import (
     EVENT_CHARGE_STARTED,
     EVENT_END_SOC_REQUESTED,
     EVENT_PLUG_COMMANDED,
+    EVENT_SOURCE_LOGIN_EXPIRED,
     END_SOC_PROMPT_TAG,
     PERSISTENT_EVENTS,
     SOC_PROMPT_TAG,
+    SOURCE_LOGIN_TAG,
 )
 from .models import Event
 from .prompt import end_soc_prompt, soc_prompt
@@ -57,6 +59,7 @@ _TITLES = {
     f"{DOMAIN}_restart_reconciled_off": "EV - charge stopped after restart",
     f"{DOMAIN}_aux_battery_low": "EV - 12V battery trending low",
     f"{DOMAIN}_aux_battery_critical": "EV - 12V battery critically low",
+    EVENT_SOURCE_LOGIN_EXPIRED: "EV - log in to the car data source again",
 }
 
 # These go out on the critical/time-sensitive push channel, so they break
@@ -191,6 +194,10 @@ async def _async_push(
     if hass.services.has_service(domain, service):
         data: dict[str, Any] = {"tag": "ev-plug-charging", "priority": "high", "ttl": 0}
         data.update(_priority_data(event.name))
+        if event.name == EVENT_SOURCE_LOGIN_EXPIRED:
+            # Still true until somebody acts, so tonight's routine pushes
+            # must not replace it.
+            data["tag"] = SOURCE_LOGIN_TAG
         if prompt is not None:
             message = prompt["message"]
             data["actions"] = prompt["actions"]
@@ -255,6 +262,12 @@ def _local_hhmm(value: Any) -> Optional[str]:
 
 
 def _format_message(event: Event) -> str:
+    if event.name == EVENT_SOURCE_LOGIN_EXPIRED:
+        return (
+            "Its login to the car's cloud has expired, so no new battery readings "
+            "arrive until you log in to it again. Charging runs on the last known "
+            "level until then."
+        )
     if event.name == EVENT_CHARGE_STARTED:
         soc, target = event.data.get("projected_soc"), event.data.get("target_soc")
         if event.data.get("mode") == "timed":
@@ -294,6 +307,19 @@ def _async_clear_repair_if_any(hass: HomeAssistant, entry: ConfigEntry, event_na
     except ImportError:  # pragma: no cover
         return
     ir.async_delete_issue(hass, DOMAIN, _repair_id(entry, event_name))
+
+
+def async_sync_login_repair(hass: HomeAssistant, entry: ConfigEntry, expired: bool) -> None:
+    """Make the expired-login Repair match the state after a fetch.
+
+    Dispatching the event raises it, but Home Assistant forgets Repairs when
+    it restarts and the event is only sent once; and nothing else would take
+    it down when somebody logs in again. Both calls are no-ops when there is
+    nothing to change."""
+    if expired:
+        _async_raise_repair(hass, entry, Event(EVENT_SOURCE_LOGIN_EXPIRED))
+    else:
+        _async_clear_repair_if_any(hass, entry, EVENT_SOURCE_LOGIN_EXPIRED)
 
 
 async def async_fire_plug_actuation(

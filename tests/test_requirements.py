@@ -35,6 +35,7 @@ them; the ones that had no test of their own get one below.
 | A typed SoC becomes the starting point, unless telemetry is newer | test_machines.py, test_integration_setup.py |
 | Settings survive a restart before the first evaluation | test_features.py R18 (restart tests) |
 | Dashboards reference only real entities | test_dashboard_examples.py |
+| An expired source login is pushed once, only when the source says so | test_source_login.py, test_source_psacc.py |
 | Outside the window, a plug WE turned on is turned off | below |
 | A person's plug outside the window is left alone | below |
 | Emergency low SoC charges now, Smart only | below |

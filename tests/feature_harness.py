@@ -108,7 +108,7 @@ class Psacc:
     """What PSACC serves. `live`: the car reports its SoC every
     `report_every` (with the report's own timestamp); `frozen`: the last
     cached payload forever (its cloud token revoked, cache still served);
-    `down`: HTTP 500."""
+    `down`: HTTP 500; `logged_out`: PSACC saying its login expired."""
 
     mode: str = "live"
     report_every: timedelta = timedelta(minutes=20)
@@ -208,6 +208,11 @@ class World:
                 self.freezer.tick(timedelta(seconds=self.psacc.slow_seconds))
             if self.psacc.mode == "down":
                 return AiohttpClientMockResponse(method, url, status=500, text="error")
+            if self.psacc.mode == "logged_out":
+                return AiohttpClientMockResponse(
+                    method, url, status=503,
+                    json={"error": "PSA login expired: please log in again (Config > User config)"},
+                )
             payload = self.psacc.payload(self.car, self.plug_on, dt_util.now())
             return AiohttpClientMockResponse(method, url, json=payload)
 

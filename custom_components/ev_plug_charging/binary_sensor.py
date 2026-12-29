@@ -1,7 +1,7 @@
 """soc_stale, bypassed, charging_active, plug_delivering_power,
 overheating, in_charge_window (display only -- the actual gating calls
 window.locate() fresh at decision time, never this entity),
-source_reachable, and completion_notified (the readable face of the
+source_reachable, source_login_expired, and completion_notified (the readable face of the
 one-push-per-session latch)."""
 from __future__ import annotations
 
@@ -40,6 +40,8 @@ async def async_setup_entry(
             BypassedBinarySensor(coordinator, entry),
         ]
         entities.append(SourceReachableBinarySensor(coordinator, entry))
+    if source is not None and source.reports_login:
+        entities.append(SourceLoginExpiredBinarySensor(coordinator, entry))
     if source is not None and source.supports_aux_battery:
         entities.append(AuxBatteryLowBinarySensor(coordinator, entry))
     async_add_entities(entities)
@@ -158,6 +160,23 @@ class SourceReachableBinarySensor(_BaseBinarySensor):
     def is_on(self):
         t = self._telemetry
         return t.source_reachable if t else False
+
+
+class SourceLoginExpiredBinarySensor(_BaseBinarySensor):
+    """On from the moment the source says its login expired until a fetch
+    succeeds again -- unlike source_reachable, which is off for any failure."""
+
+    _attr_icon = "mdi:account-alert"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry, "source_login_expired", "Source login expired")
+
+    @property
+    def is_on(self):
+        s = self._state_obj
+        return s.source_login_expired if s else False
 
 
 class CompletionNotifiedBinarySensor(_BaseBinarySensor):
