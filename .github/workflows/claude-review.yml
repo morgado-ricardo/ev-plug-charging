@@ -36,10 +36,12 @@ jobs:
     uses: morgado-ricardo/ci-shared/.github/workflows/claude-review.yml@main
     # Granted here, not in the shared workflow: a called workflow can only
     # narrow the caller's permissions, never widen them. issues: write is for
-    # the summary comment (PR comments go through the issues API).
+    # the summary comment (PR comments go through the issues API), id-token:
+    # write lets the shared workflow authenticate to Claude through OIDC.
     permissions:
       contents: read
       pull-requests: write
       issues: write
+      id-token: write
     secrets:
       claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
